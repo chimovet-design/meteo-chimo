@@ -3,7 +3,7 @@
 (function (root) {
   "use strict";
   const { Calc, Geo, Fuentes, Graficos } = root;
-  const VERSION = "2.2.4";
+  const VERSION = "2.2.5";
   const UMBRAL = { km: 20, dz: 400 }; // estación AEMET aceptable como fuente principal
 
   const mediaArr = (a) => a.reduce((s, v) => s + v, 0) / a.length;
@@ -225,7 +225,16 @@
   }
 
   /* ---------- texto para el apartado de clima del PTOC ---------- */
-  function redactar(f) {
+    // texto de la racha seca a partir de las fechas (no del texto guardado en caché)
+  const MES_R = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+  const diaTxt = (f, ano) => { const [y, m, d] = f.split("-").map(Number); return `${d} de ${MES_R[m - 1]}${ano ? ` de ${y}` : ""}`; };
+  function textoRacha(r) {
+    if (!r || !r.desde || !r.hasta) return (r && r.texto) || "";
+    const mismo = r.desde.slice(0, 4) === r.hasta.slice(0, 4);
+    return `del ${diaTxt(r.desde, !mismo)} al ${diaTxt(r.hasta, true)}`;
+  }
+
+function redactar(f) {
     const { r, amb, rel, el, origen } = f;
     const a = r.anual, rm = r.indices.rivas_martinez, th = r.indices.thornthwaite;
     const dondeArt = amb.tipo === "coto" ? "el acotado" : "el término municipal";
@@ -293,7 +302,7 @@
     const ex = f.complementos.extremos;
     if (ex) {
       const ea = ex.anual;
-      p.push(`Según la serie diaria del reanálisis para ${f.per.etiqueta}, la temperatura más alta fue de ${fmt(ex.t_max_abs.valor)} °C (${ex.t_max_abs.texto}) y la más baja de ${fmt(ex.t_min_abs.valor)} °C (${ex.t_min_abs.texto}). De media se cuentan ${fmt(ea.dias_35)} días al año con máximas de 35 °C o más${ea.noches_tropicales >= 1 ? ` y ${fmt(ea.noches_tropicales)} noches tropicales` : ""}. Llueve al menos 1 mm unos ${fmt(ea.dias_lluvia_1mm, 0)} días al año; la mayor precipitación en un día fue de ${fmt(ex.p_max_24h.valor)} mm (${ex.p_max_24h.texto}) y la racha seca más larga duró ${ex.racha_seca_max.dias} días, ${ex.racha_seca_max.texto}.${ea.dias_nieve != null && ea.dias_nieve >= 0.5 ? ` La nieve aparece unos ${fmt(ea.dias_nieve)} días al año.` : ""}`);
+      p.push(`Según la serie diaria del reanálisis para ${f.per.etiqueta}, la temperatura más alta fue de ${fmt(ex.t_max_abs.valor)} °C (${ex.t_max_abs.texto}) y la más baja de ${fmt(ex.t_min_abs.valor)} °C (${ex.t_min_abs.texto}). De media se cuentan ${fmt(ea.dias_35)} días al año con máximas de 35 °C o más${ea.noches_tropicales >= 1 ? ` y ${fmt(ea.noches_tropicales)} noches tropicales` : ""}. Llueve al menos 1 mm unos ${fmt(ea.dias_lluvia_1mm, 0)} días al año; la mayor precipitación en un día fue de ${fmt(ex.p_max_24h.valor)} mm (${ex.p_max_24h.texto}) y la racha seca más larga duró ${ex.racha_seca_max.dias} días, ${textoRacha(ex.racha_seca_max)}.${ea.dias_nieve != null && ea.dias_nieve >= 0.5 ? ` La nieve aparece unos ${fmt(ea.dias_nieve)} días al año.` : ""}`);
     }
     // gradiente interno
     const gb = f.gradiente[0], ga = f.gradiente[2];
