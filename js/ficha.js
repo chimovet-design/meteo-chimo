@@ -3,7 +3,7 @@
 (function (root) {
   "use strict";
   const { Calc, Geo, Fuentes, Graficos } = root;
-  const VERSION = "2.2.3";
+  const VERSION = "2.2.4";
   const UMBRAL = { km: 20, dz: 400 }; // estación AEMET aceptable como fuente principal
 
   const mediaArr = (a) => a.reduce((s, v) => s + v, 0) / a.length;
@@ -147,6 +147,7 @@
       comparacion.push(resumenFuente(`AEMET ${tc(est.nombre)} (${est.id}), corregida a ${rel.media_m} m`, x));
     });
     if (A.error && A.error.tipo === "clave") avisos.unshift("La clave de AEMET no es válida o ha caducado: se ha trabajado solo con ERA5-Land. Renuévala en Ajustes.");
+    if (A.error && A.error.tipo === "sinclave") avisos.unshift("Ficha hecha SIN AEMET: este navegador no tiene guardada la clave (pasa, por ejemplo, en una ventana de incógnito o en otro perfil de Chrome). Pega la clave en Ajustes y vuelve a generarla.");
     if (A.error) avisos.splice(avisos.findIndex((x) => x.endsWith(A.error.message)), 1); // ya se explica en la fuente principal
     if (amb.tipo === "coto" && rel.max_m - rel.min_m > 400) avisos.push(`El coto tiene ${rel.max_m - rel.min_m} m de desnivel: el clima de las zonas altas y bajas difiere de los valores medios (≈${fmt((rel.max_m - rel.min_m) * 0.0065)} °C entre extremos).`);
 
@@ -244,7 +245,7 @@
       const pr = f.per, quePer = pr.normal ? "1991-2020" : pr.etiqueta;
       p.push(`${pr.normal ? `Para caracterizar el clima ${del}` : `Para describir las condiciones meteorológicas ${del} en ${quePer}`} se ha empleado la serie diaria ${pr.normal ? "1991-2020 " : ""}del reanálisis ${mixto ? "ERA5-Land del programa Copernicus para las temperaturas y ERA5 para la precipitación" : "ERA5-Land del programa Copernicus"}, tomada en el centro del ámbito y ajustada a su altitud media de ${rel.media_m} m (el terreno oscila entre ${rel.min_m} y ${rel.max_m} m). ` +
         (alt ? `Se ha preferido a la estación de AEMET más próxima con datos completos, ${tc(alt.est.nombre)}, porque está a ${fmt(alt.est.km)} km y con ${fmt(Math.abs(alt.est.dz), 0)} m de diferencia de altitud, demasiado lejos para representar bien ${dondeArt}.`
-          : "En el entorno no hay estaciones de AEMET con datos completos de ese periodo que puedan representar adecuadamente la zona."));
+          : /^AEMET no ha podido/.test(el.motivo || "") ? "" : "En el entorno no hay estaciones de AEMET con datos completos de ese periodo que puedan representar adecuadamente la zona."));
     }
     const mf = r.mensual.find((m) => m.mes === rm.mes_frio), mc = r.mensual.find((m) => m.mes === rm.mes_calido);
     p.push(`La temperatura media anual es de ${fmt(a.T)} °C. El mes más frío es ${minus(rm.mes_frio)}, con ${fmt(mf.T)} °C de media y unas mínimas medias de ${fmt(mf.Tm)} °C, y el más cálido ${minus(rm.mes_calido)}, con ${fmt(mc.T)} °C de media y máximas medias de ${fmt(mc.TM)} °C, de modo que la amplitud térmica anual alcanza ${fmt(rm.Ic)} °C.`);
@@ -283,6 +284,7 @@
     if (h.meses_helada_segura.length || hp.length)
       hs = (h.meses_helada_segura.length ? `Siguiendo el criterio de Emberger, la helada es segura en ${lista(h.meses_helada_segura.map(minus))}` : "Siguiendo el criterio de Emberger, no hay meses de helada segura") +
         (hp.length ? `${h.meses_helada_segura.length ? " y probable en" : ", aunque es probable en"} ${lista(hp.map(minus))}. ` : ". ") + hs;
+    if (hs && h.dias_helada_ano_aemet == null && h.dias_helada_ano != null) hs += " Conviene tener presente que el reanálisis suaviza las temperaturas mínimas, de modo que en hondonadas y fondos de valle las heladas pueden ser más frecuentes y prolongadas.";
     if (hs) p.push(hs.trim());
     // heladas medidas en estación
     if (h.dias_helada_ano_aemet != null)
@@ -321,7 +323,7 @@
       p.push(`Para comparar con la normal 1991-2020 se ha usado el reanálisis ERA5 en el mismo punto para los dos periodos${f.origen && f.el.fuente === "AEMET" ? ", por lo que las cifras difieren algo de las de la estación" : ""}. Con esa referencia, ${f.per.etiqueta} fue ${Math.abs(an.dT) < 0.15 ? "similar en temperatura" : `${fmt(Math.abs(an.dT))} °C más ${an.dT > 0 ? "cálido" : "frío"}`} y ${Math.abs(an.dP_pct) < 5 ? "parecido en precipitación" : `un ${Math.abs(an.dP_pct)} % más ${an.dP_pct < 0 ? "seco" : "lluvioso"}`} (${an.P_periodo} mm frente a ${an.P_normal} mm)${secos.length ? `, con lluvias muy por debajo de lo normal en ${lista(secos)}` : ""}.`);
     }
     if (sec.meses_secos_gaussen >= 2)
-      p.push(`Desde el punto de vista de la gestión cinegética, el periodo seco estival y el déficit hídrico ${mDef.length ? tramosDef : "de los meses de verano"} limitan la disponibilidad de agua y de alimento verde para la fauna, aspecto que se tiene en cuenta al planificar los puntos de agua y las mejoras de hábitat.`);
+      p.push(`Desde el punto de vista de la gestión cinegética, el periodo seco y el déficit hídrico, ${mDef.length ? `concentrado ${tramosDef}` : "propio de los meses de verano"}, limitan la disponibilidad de agua y de alimento verde para la fauna, aspecto que se tiene en cuenta al planificar los puntos de agua y las mejoras de hábitat.`);
     if (!f.per.normal && f.per.anos < 10)
       p.push(`Conviene tener en cuenta que ${/^\d{4}$/.test(f.per.etiqueta) ? "un solo año" : "un periodo tan corto"} no basta para definir el clima, que se caracteriza con series de al menos treinta años; estos valores describen las condiciones de ${f.per.etiqueta} y pueden compararse con la normal 1991-2020 para valorar si fue un periodo más cálido, más frío, más seco o más lluvioso de lo habitual.`);
     return { titulo: f.per.normal ? "Clima" : `Condiciones meteorológicas ${f.per.etiqueta}`, parrafos: p };
