@@ -1,0 +1,268 @@
+/* METEO-Chimo · genera la ficha climática de un coto o municipio:
+   ámbito → altitud → fuentes (AEMET y ERA5-Land) → cálculo → gráficos → texto → JSON. */
+(function (root) {
+  "use strict";
+  const { Calc, Geo, Fuentes, Graficos } = root;
+  const VERSION = "2.0.0";
+  const UMBRAL = { km: 20, dz: 400 }; // estación AEMET aceptable como fuente principal
+
+  const fmt = (x, d = 1) => (x == null ? "–" : Number(x).toLocaleString("es-ES", { minimumFractionDigits: d, maximumFractionDigits: d }));
+  const minus = (s) => s.toLowerCase();
+  const lista = (a) => (a.length <= 1 ? a.join("") : a.slice(0, -1).join(", ") + " y " + a[a.length - 1]);
+  const percentil = (a, p) => { const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; };
+  const MENORES = new Set(["de", "del", "la", "las", "el", "los", "y", "i", "d", "l", "dels", "les"]);
+  const tc = (s) => String(s || "").toLowerCase().replace(/(^|[\s\-'(/])(\p{L}+)/gu, (a, b, w) =>
+    b + (b && MENORES.has(w) ? w : w[0].toUpperCase() + w.slice(1)));
+
+  /* ---------- 1. ámbito ---------- */
+  async function ambito(tipo, consulta) {
+    if (tipo === "coto") {
+      const { coto, parecidos } = Geo.buscarCoto(consulta);
+      if (!coto) {
+        const e = new Error(parecidos.length ? "Hay varios cotos que encajan; elige uno." : `No encuentro el coto «${consulta}» en la cartografía cargada.`);
+        e.parecidos = parecidos; throw e;
+      }
+      return { tipo: "coto", matricula: coto.m, denominacion: coto.n, tipo_coto: coto.tipo, clase: coto.clase,
+        aprovechamiento: coto.aprov, titular: coto.titular, terminos_municipales: coto.tm.map(tc), provincia: tc(coto.prov),
+        comarca: coto.comarca, cercado: coto.cercado, superficie_ha: coto.sup, perimetro_m: coto.per,
+        superficie_cinegetica_ha: coto.scon, superficie_forestal_ha: coto.sfor, geom: coto.g,
+        nombre_corto: `${coto.n} (${coto.m})` };
+    }
+    const mun = await Fuentes.municipio(consulta);
+    const cotos = Geo.capa() ? Geo.cotosDeMunicipio(mun.nombre, mun.geom) : [];
+    return { tipo: "municipio", municipio: mun.nombre, provincia: mun.provincia, superficie_ha: Math.round(Geo.area(mun.geom) / 1e4),
+      cotos_en_el_termino: cotos.map((c) => ({ matricula: c.m, denominacion: c.n })), geom: mun.geom, osm: mun.osm,
+      nombre_corto: `término municipal de ${mun.nombre}` };
+  }
+
+  /* ---------- 2. altitud ---------- */
+  async function relieve(geom) {
+    const pts = Geo.muestrear(geom, 100);
+    const z = (await Fuentes.altitudes(pts)).filter((v) => v != null && isFinite(v));
+    const media = z.reduce((s, v) => s + v, 0) / z.length;
+    return { media_m: Math.round(media), min_m: Math.round(Math.min(...z)), max_m: Math.round(Math.max(...z)),
+      p10_m: Math.round(percentil(z, 0.1)), p90_m: Math.round(percentil(z, 0.9)), puntos: z.length,
+      fuente: "Open-Meteo Elevation API (modelo digital Copernicus GLO-90), malla regular dentro del ámbito" };
+  }
+
+  /* ---------- 3. AEMET ---------- */
+  async function aemet(geom, zAmbito, avisos, progreso) {
+    let inv;
+    try { inv = await Fuentes.inventarioAemet(); }
+    catch (e) { avisos.push(`AEMET: ${e.message}`); return { error: e, candidatas: [] }; }
+    const cand = inv.map((s) => ({ ...s, km: Geo.distanciaKm([s.lon, s.lat], geom), dz: s.alt - zAmbito }))
+      .filter((s) => s.km <= 45)
+      .map((s) => ({ ...s, puntos: s.km + Math.abs(s.dz) / 50 })) // 100 m de desnivel «pesan» como 2 km
+      .sort((a, b) => a.puntos - b.puntos);
+    const conNormales = [];
+    for (const s of cand.slice(0, 6)) {
+      if (conNormales.length >= 2) break;
+      progreso(`AEMET: normales de ${tc(s.nombre)}…`);
+      try { const n = await Fuentes.normalesAemet(s.id); s.normales = !!n; if (n) conNormales.push({ est: s, n }); }
+      catch (e) { avisos.push(`AEMET (${s.id}): ${e.message}`); if (["clave", "sinclave", "red"].includes(e.tipo)) return { error: e, candidatas: cand }; }
+    }
+    return { candidatas: cand, conNormales };
+  }
+
+  /* ---------- 4. elección de la fuente principal ---------- */
+  function elegir(modo, A, E) {
+    const mejor = A.conNormales && A.conNormales[0];
+    const valida = mejor && mejor.est.km <= UMBRAL.km && Math.abs(mejor.est.dz) <= UMBRAL.dz;
+    if (modo === "aemet" && mejor) return { fuente: "AEMET", ...mejor, motivo: "Elegida manualmente." };
+    if (modo === "era5" || !mejor) return { fuente: "ERA5-Land", motivo: mejor ? "Elegida manualmente." : A.error ?
+      `AEMET no ha podido consultarse: ${A.error.message}` : "No hay ninguna estación de AEMET con normales 1991-2020 a menos de 45 km del ámbito." };
+    if (valida) return { fuente: "AEMET", ...mejor, motivo: `Estación con normales a ${fmt(mejor.est.km)} km del ámbito y ${fmt(Math.abs(mejor.est.dz), 0)} m de desnivel (límites: ${UMBRAL.km} km y ${UMBRAL.dz} m).` };
+    return { fuente: "ERA5-Land", motivo: `La estación de AEMET con normales más adecuada (${tc(mejor.est.nombre)}) está a ${fmt(mejor.est.km)} km y con ${fmt(Math.abs(mejor.est.dz), 0)} m de desnivel; supera los límites de representatividad (${UMBRAL.km} km y ${UMBRAL.dz} m).`, alternativa: mejor };
+  }
+
+  /* ---------- 5. generación completa ---------- */
+  async function generar({ tipo, consulta, fuente = "auto", capacidad = 100 }, progreso = () => {}) {
+    const avisos = [];
+    progreso("Localizando el ámbito…");
+    const amb = await ambito(tipo, consulta);
+    progreso("Calculando altitudes del terreno…");
+    const rel = await relieve(amb.geom);
+    const [lon, lat] = Geo.centroide(amb.geom);
+    progreso("Descargando ERA5-Land 1991-2020 y consultando AEMET…");
+    const [E, A] = await Promise.all([
+      Fuentes.era5Land(lat, lon, rel.media_m).catch((e) => { avisos.push(`ERA5-Land: ${e.message}`); return null; }),
+      aemet(amb.geom, rel.media_m, avisos, progreso),
+    ]);
+    if (!E && !(A.conNormales && A.conNormales.length)) throw new Error("No se ha podido obtener ningún dato climático. " + avisos.join(" "));
+    const el = elegir(fuente, A, E);
+    if (el.fuente === "ERA5-Land" && !E) throw new Error("ERA5-Land no está disponible y AEMET no ofrece normales adecuadas. " + avisos.join(" "));
+
+    // normales a la altitud del ámbito
+    let normales, origen;
+    if (el.fuente === "AEMET") {
+      normales = Calc.corregirAltitud(el.n, el.est.alt, rel.media_m);
+      origen = { organismo: "Agencia Estatal de Meteorología (AEMET)", producto: "Valores climatológicos normales 1991-2020 (AEMET OpenData)",
+        estacion: { indicativo: el.est.id, nombre: tc(el.est.nombre), provincia: tc(el.est.provincia), lat: el.est.lat, lon: el.est.lon,
+          altitud_m: el.est.alt, distancia_km: +el.est.km.toFixed(1), desnivel_m: Math.round(el.est.dz) },
+        periodo: "1991-2020", campos_aemet: el.n.campos_aemet, correccion_altitudinal: normales.correccion };
+    } else {
+      normales = { ...E.normales, correccion: null };
+      origen = { organismo: "Copernicus Climate Change Service (ECMWF), vía Open-Meteo", producto: `Reanálisis ${E.modelo === "era5_land" ? "ERA5-Land (≈9 km)" : "ERA5 (≈25 km)"}, serie diaria agregada`,
+        celda: E.celda, periodo: E.periodo, anos: E.normales.anos,
+        correccion_altitudinal: { metodo: "reducción estadística de Open-Meteo a la altitud media del ámbito", z_destino_m: rel.media_m } };
+    }
+    const r = Calc.analizar(normales, { lat, capacidadSuelo: capacidad });
+    if (E && E.heladas) Object.assign(r.heladas, E.heladas, { fuente_fechas: "serie diaria ERA5-Land 1991-2020" });
+
+    // comparación entre fuentes (control de calidad)
+    const comparacion = [];
+    if (E) { const x = Calc.analizar(E.normales, { lat, capacidadSuelo: capacidad }); comparacion.push(resumenFuente("ERA5-Land (en el ámbito)", x)); }
+    (A.conNormales || []).forEach(({ est, n }) => {
+      const x = Calc.analizar(Calc.corregirAltitud(n, est.alt, rel.media_m), { lat, capacidadSuelo: capacidad });
+      comparacion.push(resumenFuente(`AEMET ${tc(est.nombre)} (${est.id}), corregida a ${rel.media_m} m`, x));
+    });
+    if (A.error && A.error.tipo === "clave") avisos.unshift("La clave de AEMET no es válida o ha caducado: se ha trabajado solo con ERA5-Land. Renuévala en Ajustes.");
+    if (A.error) avisos.splice(avisos.findIndex((x) => x.endsWith(A.error.message)), 1); // ya se explica en la fuente principal
+    if (amb.tipo === "coto" && rel.max_m - rel.min_m > 400) avisos.push(`El coto tiene ${rel.max_m - rel.min_m} m de desnivel: el clima de las zonas altas y bajas difiere de los valores medios (≈${fmt((rel.max_m - rel.min_m) * 0.0065)} °C entre extremos).`);
+
+    const estaciones = (A.candidatas || []).slice(0, 8).map((s) => ({ indicativo: s.id, nombre: tc(s.nombre), altitud_m: s.alt,
+      lat: +s.lat.toFixed(5), lon: +s.lon.toFixed(5),
+      distancia_km: +s.km.toFixed(1), desnivel_m: Math.round(s.dz), normales_1991_2020: s.normales === undefined ? null : s.normales,
+      utilizada: el.fuente === "AEMET" && s.id === el.est.id }));
+
+    const f = { amb, rel, centro: { lat: +lat.toFixed(5), lon: +lon.toFixed(5) }, el, origen, r, comparacion, estaciones, avisos, capacidad, E };
+    progreso("Dibujando gráficos y redactando el texto…");
+    f.graficos = dibujar(f);
+    f.texto = redactar(f);
+    return f;
+  }
+
+  const resumenFuente = (nombre, x) => ({ fuente: nombre, T: x.anual.T, P: x.anual.P, ETP: x.anual.ETP,
+    piso: x.indices.rivas_martinez.piso_bioclimatico, Itc: x.indices.rivas_martinez.Itc, Io: x.indices.rivas_martinez.Io });
+
+  /* ---------- gráficos ---------- */
+  function dibujar(f) {
+    const { r, amb, rel } = f;
+    const fuenteTxt = f.el.fuente === "AEMET" ? `AEMET ${f.origen.estacion.nombre} (${f.origen.estacion.indicativo}) corregida a ${rel.media_m} m` : `ERA5-Land a ${rel.media_m} m`;
+    const tit = amb.tipo === "coto" ? `${amb.denominacion} · ${amb.matricula}` : `Término municipal de ${amb.municipio}`;
+    const flags = (meses) => r.mensual.map((m) => (meses || []).includes(m.mes));
+    const climo = Graficos.climodiagrama({ titulo: tit, subtitulo: `Climodiagrama de Walter-Lieth · ${fuenteTxt}`, periodo: f.origen.periodo,
+      mensual: r.mensual, anual: r.anual, heladas_seguras: flags(r.heladas.meses_helada_segura), heladas_probables: flags(r.heladas.meses_helada_probable) });
+    const bal = Graficos.balance({ titulo: `Balance hídrico · ${tit}`, mensual: r.mensual, anual: r.anual, capacidad: f.capacidad });
+    // en el mapa: la estación utilizada y las de menos de 25 km, para no perder escala con estaciones lejanas
+    const pts = f.estaciones.filter((s) => s.lon != null && (s.utilizada || s.distancia_km <= 25)).slice(0, 6).map((s) => ({ tipo: "aemet", lon: s.lon, lat: s.lat,
+      etiqueta: `${s.nombre} (${s.altitud_m} m)`, usada: s.utilizada, normales: s.normales_1991_2020 }));
+    if (f.E) pts.push({ tipo: "era5", lon: f.E.celda.lon, lat: f.E.celda.lat, etiqueta: "ERA5-Land" });
+    const mapa = Graficos.mapa({ titulo: `Situación de ${amb.tipo === "coto" ? "las estaciones respecto al coto" : "las estaciones respecto al término"}`, geom: amb.geom, puntos: pts });
+    return [
+      { id: "climodiagrama", titulo: "Climodiagrama de Walter-Lieth", svg: climo, ancho_cm: 16 },
+      { id: "balance_hidrico", titulo: "Balance hídrico de Thornthwaite", svg: bal, ancho_cm: 16 },
+      { id: "mapa_estaciones", titulo: "Situación de las estaciones meteorológicas", svg: mapa, ancho_cm: 15 },
+    ];
+  }
+
+  /* ---------- texto para el apartado de clima del PTOC ---------- */
+  function redactar(f) {
+    const { r, amb, rel, el, origen } = f;
+    const a = r.anual, rm = r.indices.rivas_martinez, th = r.indices.thornthwaite;
+    const dondeArt = amb.tipo === "coto" ? "el acotado" : "el término municipal";
+    const del = amb.tipo === "coto" ? "del acotado" : "del término municipal";
+    const p = [];
+    if (el.fuente === "AEMET") {
+      const e = origen.estacion, c = origen.correccion_altitudinal;
+      let s = `Para caracterizar el clima ${del} se han utilizado los valores climatológicos normales del periodo 1991-2020 de la estación de AEMET ${e.nombre} (indicativo ${e.indicativo}), situada a ${e.altitud_m} m de altitud y ${e.distancia_km === 0 ? "dentro del propio ámbito" : `a ${fmt(e.distancia_km)} km de su límite`}.`;
+      if (c && Math.abs(rel.media_m - e.altitud_m) >= 50)
+        s += ` Como la altitud media ${del} es de ${rel.media_m} m (entre ${rel.min_m} y ${rel.max_m} m), las temperaturas se han trasladado a esa cota con un gradiente de 0,65 °C por cada 100 m, lo que supone ${c.delta_T_C > 0 ? "sumar" : "restar"} ${fmt(Math.abs(c.delta_T_C))} °C a los valores de la estación; la precipitación se ha mantenido sin corregir.`;
+      else s += ` La altitud media ${del} (${rel.media_m} m, entre ${rel.min_m} y ${rel.max_m} m) es muy similar a la de la estación, por lo que no se ha aplicado corrección altitudinal.`;
+      p.push(s);
+    } else {
+      const alt = el.alternativa;
+      p.push(`Para caracterizar el clima ${del} se ha empleado la serie diaria 1991-2020 del reanálisis ERA5-Land del programa Copernicus, tomada en el centro del ámbito y ajustada a su altitud media de ${rel.media_m} m (el terreno oscila entre ${rel.min_m} y ${rel.max_m} m). ` +
+        (alt ? `Se ha preferido a la estación de AEMET más próxima con normales publicadas, ${tc(alt.est.nombre)}, porque está a ${fmt(alt.est.km)} km y con ${fmt(Math.abs(alt.est.dz), 0)} m de diferencia de altitud, demasiado lejos para representar bien ${dondeArt}.`
+          : "En el entorno no hay estaciones de AEMET con normales climatológicas publicadas que puedan representar adecuadamente la zona."));
+    }
+    const mf = r.mensual.find((m) => m.mes === rm.mes_frio), mc = r.mensual.find((m) => m.mes === rm.mes_calido);
+    p.push(`La temperatura media anual es de ${fmt(a.T)} °C. El mes más frío es ${minus(rm.mes_frio)}, con ${fmt(mf.T)} °C de media y unas mínimas medias de ${fmt(mf.Tm)} °C, y el más cálido ${minus(rm.mes_calido)}, con ${fmt(mc.T)} °C de media y máximas medias de ${fmt(mc.TM)} °C, de modo que la amplitud térmica anual alcanza ${fmt(rm.Ic)} °C.`);
+    const est = r.estacionalidad, pe = est.por_estacion_mm;
+    const sec = r.sequia;
+    let sp = `La precipitación media es de ${fmt(a.P, 0)} mm al año. ${est.orden[0]} es la estación más lluviosa (${pe[est.orden[0]]} mm) y ${minus(est.orden[3])} la más seca (${pe[est.orden[3]]} mm), con un régimen estacional de tipo ${est.regimen}.`;
+    sp += sec.meses_secos_gaussen
+      ? ` Aplicando el criterio de Gaussen (precipitación inferior al doble de la temperatura) resultan ${sec.meses_secos_gaussen} meses secos, ${sec.periodos_secos.map((x) => x.meses === 1 ? `en ${minus(x.desde)}` : `de ${minus(x.desde)} a ${minus(x.hasta)}`).join(" y ")}.`
+      : " Según el criterio de Gaussen no hay ningún mes seco.";
+    p.push(sp);
+    const mDef = r.mensual.filter((m) => m.deficit > 5).map((m) => minus(m.mes));
+    const mExc = r.mensual.filter((m) => m.excedente > 5).map((m) => minus(m.mes));
+    p.push(`La evapotranspiración potencial estimada por el método de Thornthwaite es de ${fmt(a.ETP, 0)} mm anuales. Con una reserva útil del suelo de ${f.capacidad} mm, el balance hídrico arroja un déficit de ${fmt(a.deficit, 0)} mm${mDef.length ? `, repartido entre ${lista(mDef)}` : ""}` +
+      (a.excedente > 5 ? `, y un excedente de ${fmt(a.excedente, 0)} mm${mExc.length ? ` en ${lista(mExc)}` : ""}.` : ", sin excedentes en ningún mes.") +
+      ` El índice hídrico de Thornthwaite (Im = ${fmt(th.Im)}) corresponde a un clima ${th.tipo} (${th.clave}).`);
+    if (rm.termotipo) {
+      p.push(`En la clasificación bioclimática de Rivas-Martínez, ${dondeArt} pertenece al macrobioclima mediterráneo (Ios2 = ${fmt(rm.Ios2, 2)}). El índice de termicidad${rm.compensacion_C ? " compensado" : ""} (Itc = ${rm.Itc}) corresponde al piso ${minus(rm.termotipo)} y el índice ombrotérmico (Io = ${fmt(rm.Io, 2)}) a un ombrotipo ${rm.ombrotipo}, de modo que el ámbito se encuadra en el piso bioclimático ${minus(rm.piso_bioclimatico)}. El índice de aridez de Martonne es de ${fmt(r.indices.martonne)} (${r.indices.martonne_tipo}) y el cociente pluviotérmico de Emberger, de ${fmt(r.indices.emberger_Q2)}.`);
+    } else {
+      p.push(`El índice ombrotérmico estival (Ios2 = ${fmt(rm.Ios2, 2)}) supera el umbral de 2, de modo que ${dondeArt} no cumple la condición de macrobioclima mediterráneo de Rivas-Martínez; el índice de termicidad es Itc = ${rm.Itc} y el ombrotérmico Io = ${fmt(rm.Io, 2)} (${rm.ombrotipo}).`);
+    }
+    const h = r.heladas;
+    let hs = "";
+    if (h.dias_helada_ano != null && h.dias_helada_ano >= 0.5) {
+      hs = `Según la serie diaria ERA5-Land, se registran de media ${fmt(h.dias_helada_ano)} días de helada al año; la primera suele presentarse hacia el ${h.primera_helada_media} y la última hacia el ${h.ultima_helada_media}, lo que deja un periodo libre de heladas de unos ${h.periodo_libre_heladas_dias} días.`;
+    } else if (h.dias_helada_ano != null) hs = "Las heladas son excepcionales: la serie diaria ERA5-Land no llega a registrar de media un día de helada al año.";
+    const hp = h.meses_helada_probable || [];
+    if (h.meses_helada_segura.length || hp.length)
+      hs = (h.meses_helada_segura.length ? `Siguiendo el criterio de Emberger, la helada es segura en ${lista(h.meses_helada_segura.map(minus))}` : "Siguiendo el criterio de Emberger, no hay meses de helada segura") +
+        (hp.length ? `${h.meses_helada_segura.length ? " y probable en" : ", aunque es probable en"} ${lista(hp.map(minus))}. ` : ". ") + hs;
+    if (hs) p.push(hs.trim());
+    if (sec.meses_secos_gaussen >= 2)
+      p.push(`Desde el punto de vista de la gestión cinegética, el periodo seco estival y el déficit hídrico de ${mDef.length ? lista(mDef.slice(0, 4)) : "los meses de verano"} limitan la disponibilidad de agua y de alimento verde para la fauna, aspecto que se tiene en cuenta al planificar los puntos de agua y las mejoras de hábitat.`);
+    return { titulo: "Clima", parrafos: p };
+  }
+
+  /* ---------- JSON para la plataforma ---------- */
+  async function json(f, conPng = true) {
+    const { amb, rel, r, el, origen } = f;
+    const graficos = [];
+    for (const g of f.graficos) {
+      const o = { id: g.id, titulo: g.titulo, ancho_cm: g.ancho_cm, svg: g.svg };
+      if (conPng && Graficos.aPng) o.png_base64 = (await Graficos.aPng(g.svg)).split(",")[1];
+      graficos.push(o);
+    }
+    const { geom, nombre_corto, ...ambSinGeom } = amb;
+    const estacionTxt = el.fuente === "AEMET"
+      ? `${origen.estacion.nombre} (indicativo ${origen.estacion.indicativo}, ${origen.estacion.altitud_m} m de altitud), valores corregidos a ${rel.media_m} m`
+      : `Reanálisis ERA5-Land en el centro del ámbito (${f.centro.lat.toFixed(3)} N, ${Math.abs(f.centro.lon).toFixed(3)} ${f.centro.lon < 0 ? "W" : "E"}), ajustado a ${rel.media_m} m`;
+    return {
+      schema: "meteo-chimo.ficha-climatica",
+      schema_version: VERSION,
+      generado: new Date().toISOString(),
+      aplicacion: { nombre: "METEO-Chimo", version: VERSION, autor: "Joaquín Gómez Bau" },
+      ambito: { ...ambSinGeom, centro: f.centro, altitud: rel, geometria: geom },
+      fuente_principal: { fuente: el.fuente, motivo: el.motivo, ...origen },
+      estaciones_aemet_proximas: f.estaciones,
+      comparacion_fuentes: f.comparacion,
+      clima: { periodo: origen.periodo, altitud_referencia_m: rel.media_m, mensual: r.mensual, anual: r.anual },
+      indices: r.indices,
+      sequia: r.sequia,
+      estacionalidad: r.estacionalidad,
+      heladas: r.heladas,
+      graficos,
+      texto_ptoc: f.texto,
+      // Bloque con la misma forma que S.clima del Generador PTOC, para importarlo sin transformaciones
+      generador_ptoc: {
+        clima: {
+          meses: r.mensual.map((m) => ({ t: m.T, x: m.TM, n: m.Tm, p: m.P })),
+          anios: el.fuente === "AEMET" ? 30 : (origen.anos || 30),
+          estacion: estacionTxt,
+          periodo: origen.periodo,
+          fuente: el.fuente === "AEMET" ? "AEMET OpenData (valores climatológicos normales 1991-2020)" : "Copernicus ERA5-Land vía Open-Meteo (serie diaria 1991-2020)",
+          lat: f.centro.lat,
+        },
+      },
+      metodologia: {
+        temperatura: "Corrección altitudinal con gradiente térmico de 0,65 °C/100 m; precipitación sin corregir.",
+        etp: "Thornthwaite (1948), con corrección por duración del día (FAO-56) y días del mes.",
+        balance: `Balance hídrico mensual de cubeta con reserva útil de ${f.capacidad} mm; reserva inicial obtenida por iteración del ciclo anual.`,
+        bioclimatologia: "Rivas-Martínez, Rivas-Sáenz y Penas (2011), Worldwide Bioclimatic Classification System: It/Itc, Io, Ios2, termotipos y ombrotipos.",
+        sequia: "Criterio de Gaussen: mes seco si P < 2T.",
+        heladas: "Emberger (helada segura si la media de mínimas ≤ 0 °C; probable si la mínima absoluta media ≤ 0 °C) y serie diaria ERA5-Land para fechas y días de helada.",
+        seleccion_fuente: `AEMET como fuente principal si la estación con normales está a ≤ ${UMBRAL.km} km y ≤ ${UMBRAL.dz} m de desnivel; si no, ERA5-Land.`,
+      },
+      avisos: f.avisos,
+    };
+  }
+
+  const API = { generar, json, redactar, VERSION, UMBRAL };
+  root.Ficha = API;
+})(typeof self !== "undefined" ? self : this);
