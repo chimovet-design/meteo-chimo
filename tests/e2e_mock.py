@@ -24,8 +24,12 @@ def era5(qs):
         t.append(d.isoformat()); me.append(round(tm, 1)); mx.append(round(tm + A[m], 1)); mn.append(round(tm - A[m], 1))
         pr.append(round(random.expovariate(1) * P[m] / 9, 1) if random.random() < 0.3 else 0.0)
         d += timedelta(days=1)
+    pedidas = qs["daily"][0].split(",")
+    todo = {"time": t, "temperature_2m_mean": me, "temperature_2m_max": mx, "temperature_2m_min": mn, "precipitation_sum": pr}
+    if qs.get("models", [""])[0] == "era5_land":  # como en Open-Meteo real: ERA5-Land sin precipitación
+        todo["precipitation_sum"] = [None] * len(t)
     return {"latitude": float(qs["latitude"][0]), "longitude": float(qs["longitude"][0]), "elevation": z,
-            "daily": {"time": t, "temperature_2m_mean": me, "temperature_2m_max": mx, "temperature_2m_min": mn, "precipitation_sum": pr}}
+            "daily": {k: v for k, v in todo.items() if k == "time" or k in pedidas}}
 
 def elev(qs):
     lats = qs["latitude"][0].split(",")
@@ -55,7 +59,16 @@ def rutas(route):
     if "opendata.aemet.es" in u:
         if MODO_AEMET == "cors": return route.abort()
         if "/sh/" in u:
+            if "mens" in u:
+                y = int(u.split("mens")[1])
+                return js([{"indicativo": "8489X", "fecha": f"{y}-{m+1}", "tm_mes": f"{T[m]+0.8:.1f}", "tm_max": f"{T[m]+0.8+A[m]+1:.1f}",
+                            "tm_min": f"{T[m]+0.8-A[m]:.1f}", "p_mes": f"{P[m]*0.7:.1f}", "ta_min": f"{T[m]-A[m]-6:.1f}(12)"} for m in range(12)]
+                          + [{"indicativo": "8489X", "fecha": f"{y}-13", "tm_mes": "15"}], ctype="application/json;charset=ISO-8859-15")
             return js(INV if "inv" in u else (NORM if "norm8489X" in u else []), ctype="application/json;charset=ISO-8859-15")
+        m2 = re.search(r"mensualesanuales/datos/anioini/(\d{4})/aniofin/\d{4}/estacion/([^?]+)", u)
+        if m2:
+            if m2.group(2) == "8489X": return js({"estado": 200, "datos": f"https://opendata.aemet.es/opendata/sh/mens{m2.group(1)}"})
+            return js({"estado": 404, "descripcion": "No hay datos"})
         if "inventarioestaciones" in u: return js({"estado": 200, "datos": "https://opendata.aemet.es/opendata/sh/inv"})
         m = re.search(r"normales/estacion/([^?]+)", u)
         if m:
@@ -101,6 +114,13 @@ with sync_playwright() as pw:
     pg.click(".seg button[data-t=municipio]"); pg.fill("#q", "Villahermosa del Río"); pg.click("#bGen")
     pg.wait_for_function("document.querySelector('.cab h2') && document.querySelector('.cab h2').textContent.includes('Término')", timeout=60000)
     pg.screenshot(path=f"{OUT}/3_municipio_{MODO_AEMET}.png")
+    # año concreto por URL
+    pg.goto("http://127.0.0.1:8765/index.html?coto=CS-10161&periodo=2024")
+    pg.wait_for_selector("#bJSON", timeout=60000)
+    print("PERIODO 2024:", pg.inner_text(".fuente")[:160].replace("\n", " "))
+    print("avisos 2024:", pg.inner_text(".avisos")[:200].replace("\n", " ") if pg.query_selector(".avisos") else "-")
+    print("ultimo parrafo:", pg.eval_on_selector_all(".texto p", "e=>e[e.length-1].textContent")[:200])
+    pg.screenshot(path=f"{OUT}/5_periodo2024_{MODO_AEMET}.png")
     # móvil
     pg.set_viewport_size({"width": 390, "height": 840}); pg.wait_for_timeout(300)
     pg.screenshot(path=f"{OUT}/4_movil_{MODO_AEMET}.png")

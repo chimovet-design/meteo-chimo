@@ -74,14 +74,57 @@
     $("#aRenovar").href = Fuentes.URL_ALTA_AEMET;
   }
 
+  /* ---------- periodo ---------- */
+  const MESN = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+  const ym = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+  function ultimoMesCerrado() { // ERA5 llega con ~5 días de retraso
+    const h = new Date(), lim = new Date(h.getFullYear(), h.getMonth(), h.getDate() - 6);
+    const ultDia = new Date(lim.getFullYear(), lim.getMonth() + 1, 0).getDate();
+    return lim.getDate() === ultDia ? new Date(lim.getFullYear(), lim.getMonth(), 1) : new Date(lim.getFullYear(), lim.getMonth() - 1, 1);
+  }
+  const UMC = ultimoMesCerrado();
+  const Y = UMC.getMonth() === 11 ? UMC.getFullYear() : UMC.getFullYear() - 1; // último año completo
+  const ini12 = new Date(UMC.getFullYear(), UMC.getMonth() - 11, 1);
+  const PERIODOS = [
+    ["normal", "Normal climática 1991-2020", null],
+    ["12m", `Últimos 12 meses (${MESN[ini12.getMonth()].slice(0, 3)} ${ini12.getFullYear()} – ${MESN[UMC.getMonth()].slice(0, 3)} ${UMC.getFullYear()})`, { ini: ym(ini12), fin: ym(UMC) }],
+    ...[0, 1, 2, 3].map((k) => [String(Y - k), `Año ${Y - k}`, { ini: `${Y - k}-01`, fin: `${Y - k}-12` }]),
+    ["5a", `Últimos 5 años (${Y - 4}-${Y})`, { ini: `${Y - 4}-01`, fin: `${Y}-12` }],
+    [`${Y - 9}-${Y}`, `Últimos 10 años (${Y - 9}-${Y})`, { ini: `${Y - 9}-01`, fin: `${Y}-12` }],
+    ["otro", "Otro periodo…", null],
+  ];
+  $("#selPeriodo").innerHTML = PERIODOS.map(([v, t]) => `<option value="${v}">${esc(t)}</option>`).join("");
+  $("#selPeriodo").value = "5a"; // periodo por defecto elegido por Chimo
+  $("#pIni").max = $("#pFin").max = ym(UMC);
+  $("#selPeriodo").addEventListener("change", () => $("#otro").classList.toggle("on", $("#selPeriodo").value === "otro"));
+  function periodoElegido() {
+    const v = $("#selPeriodo").value;
+    if (v === "otro") {
+      const ini = $("#pIni").value, fin = $("#pFin").value;
+      if (!ini || !fin) throw new Error("Indica el mes de inicio y el de fin del periodo.");
+      return { ini, fin, clave: `${ini}_${fin}` };
+    }
+    const p = PERIODOS.find((x) => x[0] === v);
+    return p[2] ? { ...p[2], clave: v } : { normal: true, clave: "normal" };
+  }
+  function ponerPeriodo(clave) { // desde la URL: normal, 12m, 2024, 2016-2025 o 2024-03_2025-02
+    if (!clave) return;
+    if (PERIODOS.some((x) => x[0] === clave)) { $("#selPeriodo").value = clave; return; }
+    let m = /^(\d{4})(?:-(\d{4}))?$/.exec(clave);
+    if (m) { $("#selPeriodo").value = "otro"; $("#pIni").value = `${m[1]}-01`; $("#pFin").value = `${m[2] || m[1]}-12`; }
+    m = /^(\d{4}-\d{2})_(\d{4}-\d{2})$/.exec(clave);
+    if (m) { $("#selPeriodo").value = "otro"; $("#pIni").value = m[1]; $("#pFin").value = m[2]; }
+    $("#otro").classList.toggle("on", $("#selPeriodo").value === "otro");
+  }
+
   /* ---------- recientes ---------- */
   const recientes = () => Fuentes.cache.get("recientes") || [];
   function pintarRecientes() {
     $("#recientes").innerHTML = recientes().map((r, i) => `<button type="button" data-rec="${i}">${esc(r.etiqueta)}</button>`).join("");
   }
-  function anotarReciente(t, q, etiqueta) {
-    const l = recientes().filter((r) => !(r.tipo === t && r.q === q));
-    l.unshift({ tipo: t, q, etiqueta });
+  function anotarReciente(t, q, etiqueta, periodo) {
+    const l = recientes().filter((r) => !(r.tipo === t && r.q === q && (r.periodo || "normal") === periodo));
+    l.unshift({ tipo: t, q, etiqueta, periodo });
     Fuentes.cache.set("recientes", l.slice(0, 8), 3650);
     pintarRecientes();
   }
@@ -104,12 +147,13 @@
     const t0 = performance.now();
     const prog = (m) => estado(`${esc(m)}<div class="barra"><i></i></div>`);
     try {
-      const f = await Ficha.generar({ tipo: t, consulta: q, fuente: $("#selFuente").value, capacidad: +$("#capSuelo").value || 100 }, prog);
+      const per = periodoElegido();
+      const f = await Ficha.generar({ tipo: t, consulta: q, fuente: $("#selFuente").value, capacidad: +$("#capSuelo").value || 100, periodo: per }, prog);
       actual = f;
       pintarFicha(f);
       const etiqueta = f.amb.tipo === "coto" ? f.amb.matricula : f.amb.municipio;
-      anotarReciente(t, etiqueta, etiqueta);
-      const u = new URL(location.href); u.search = `?${t}=${encodeURIComponent(etiqueta)}`; history.replaceState(null, "", u);
+      anotarReciente(t, etiqueta, etiqueta + (per.clave !== "normal" ? ` · ${f.per.etiqueta}` : ""), per.clave);
+      const u = new URL(location.href); u.search = `?${t}=${encodeURIComponent(etiqueta)}` + (per.clave !== "normal" ? `&periodo=${encodeURIComponent(per.clave)}` : ""); history.replaceState(null, "", u);
       estado("");
       toast(`Ficha generada en ${((performance.now() - t0) / 1000).toFixed(1)} s.`);
     } catch (e) {
@@ -129,8 +173,8 @@
       ? `${esc(amb.terminos_municipales.join(", "))} · ${esc(amb.provincia)} · ${fmt(amb.superficie_ha, 0)} ha · ${esc(amb.tipo_coto)} · caza ${esc(amb.aprovechamiento.toLowerCase())}`
       : `${esc(amb.provincia)} · ${fmt(amb.superficie_ha, 0)} ha · ${amb.cotos_en_el_termino.length} cotos en el término`;
     const fuenteTxt = el.fuente === "AEMET"
-      ? `<b>Fuente principal: AEMET ${esc(origen.estacion.nombre)}</b> (${esc(origen.estacion.indicativo)}, ${origen.estacion.altitud_m} m, a ${fmt(origen.estacion.distancia_km)} km), normales 1991-2020 corregidas a ${rel.media_m} m.`
-      : `<b>Fuente principal: reanálisis ERA5-Land</b> en el centro del ámbito, serie diaria ${esc(origen.periodo)} ajustada a ${rel.media_m} m.`;
+      ? `<b>Periodo ${esc(f.per.etiqueta)} · fuente principal: AEMET ${esc(origen.estacion.nombre)}</b> (${esc(origen.estacion.indicativo)}, ${origen.estacion.altitud_m} m, a ${fmt(origen.estacion.distancia_km)} km), ${f.per.normal ? "normales" : "valores mensuales"} corregidos a ${rel.media_m} m.`
+      : `<b>Periodo ${esc(f.per.etiqueta)} · fuente principal: reanálisis ERA5</b> en el centro del ámbito, serie diaria ajustada a ${rel.media_m} m.`;
     const T = (m) => (m == null ? "–" : fmt(m));
     const filas = r.mensual.map((m) => `<tr><td>${m.mes}</td><td>${T(m.T)}</td><td>${T(m.TM)}</td><td>${T(m.Tm)}</td><td>${T(m.Tabs)}</td><td${m.seco_gaussen ? ' class="seco"' : ""}>${T(m.P)}</td><td>${T(m.ETP)}</td><td>${T(m.ETR)}</td><td>${T(m.reserva)}</td><td>${T(m.deficit)}</td><td>${T(m.excedente)}</td></tr>`).join("");
     const h = r.heladas;
@@ -176,7 +220,7 @@
     a.href = typeof contenido === "string" && contenido.startsWith("data:") ? contenido : URL.createObjectURL(new Blob([contenido], { type: tipoMime }));
     a.download = nombre; document.body.appendChild(a); a.click(); a.remove();
   }
-  const nombreBase = (f) => "METEO-Chimo_" + (f.amb.tipo === "coto" ? f.amb.matricula : f.amb.municipio).replace(/[^\p{L}\p{N}._-]+/gu, "_");
+  const nombreBase = (f) => ("METEO-Chimo_" + (f.amb.tipo === "coto" ? f.amb.matricula : f.amb.municipio) + "_" + f.per.etiqueta).replace(/[^\p{L}\p{N}._-]+/gu, "_");
   async function copiar(t, ok) {
     try { await navigator.clipboard.writeText(t); toast(ok); } catch (e) { toast("El navegador no deja copiar; selecciona el texto a mano.", true); }
   }
@@ -198,7 +242,7 @@ Qué hacer al importarlo:
     if (!b) return;
     if (b.matches(".seg button")) { ponerTipo(b.dataset.t); $("#q").focus(); return; }
     if (b.dataset.coto) { ponerTipo("coto"); $("#q").value = b.dataset.coto; generar("coto", b.dataset.coto); scrollTo({ top: 0, behavior: "smooth" }); return; }
-    if (b.dataset.rec != null) { const r = recientes()[+b.dataset.rec]; if (r) { ponerTipo(r.tipo); $("#q").value = r.q; generar(r.tipo, r.q); } return; }
+    if (b.dataset.rec != null) { const r = recientes()[+b.dataset.rec]; if (r) { ponerTipo(r.tipo); $("#q").value = r.q; ponerPeriodo(r.periodo || "normal"); generar(r.tipo, r.q); } return; }
     if (b.dataset.png != null && actual) { const g = actual.graficos[+b.dataset.png]; descargar(`${nombreBase(actual)}_${g.id}.png`, await Graficos.aPng(g.svg), "image/png"); return; }
     if (b.hasAttribute("data-cerrar")) { b.closest("dialog").close(); return; }
     switch (b.id) {
@@ -257,7 +301,7 @@ Qué hacer al importarlo:
   cargarCapa().then(() => {
     const p = new URLSearchParams(location.search);
     const t = p.has("coto") ? "coto" : p.has("municipio") ? "municipio" : null;
-    if (t) { ponerTipo(t); $("#q").value = p.get(t); generar(t, p.get(t)); }
+    if (t) { ponerTipo(t); $("#q").value = p.get(t); ponerPeriodo(p.get("periodo")); generar(t, p.get(t)); }
     else if (!Fuentes.ajustes.clave) toast("Pega tu clave de AEMET en Ajustes para usar sus estaciones.");
   }).catch((e) => estado(`<b>${esc(e.message)}</b>`, "err"));
 }

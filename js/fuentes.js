@@ -146,6 +146,43 @@
     return n;
   }
 
+  /* Valores mensuales de un año concreto (climatologías mensuales/anuales). Se pide año a año. */
+  async function mensualesAemet(id, anio) {
+    const k = `mens_${id}_${anio}`;
+    const c = cache.get(k);
+    if (c !== null) return c || [];
+    const datos = await aemet(`/valores/climatologicos/mensualesanuales/datos/anioini/${anio}/aniofin/${anio}/estacion/${encodeURIComponent(id)}`);
+    const filas = (Array.isArray(datos) ? datos : []).map((f) => {
+      const m = /^(\d{4})-(\d{1,2})$/.exec(String(f.fecha || ""));
+      return m && +m[2] <= 12 ? { y: +m[1], m: +m[2], T: num(f.tm_mes), TM: num(f.tm_max), Tm: num(f.tm_min), P: num(f.p_mes), Tabs: num(f.ta_min) } : null;
+    }).filter(Boolean);
+    const anioCerrado = anio < new Date().getFullYear();
+    cache.set(k, filas.length ? filas : false, anioCerrado ? 180 : 3);
+    return filas;
+  }
+
+  /* Media mensual de una estación para un periodo (ini y fin «AAAA-MM»). Exige el 80 % de los meses de cada mes del año. */
+  async function periodoAemet(id, ini, fin) {
+    const y0 = +ini.slice(0, 4), y1 = +fin.slice(0, 4);
+    const dentro = (f) => { const k = `${f.y}-${String(f.m).padStart(2, "0")}`; return k >= ini && k <= fin; };
+    let filas = [];
+    for (let y = y0; y <= y1; y++) filas = filas.concat((await mensualesAemet(id, y)).filter(dentro));
+    const n = { T: [], TM: [], Tm: [], P: [], Tabs: [] }, cobertura = [];
+    for (let m = 1; m <= 12; m++) {
+      const fm = filas.filter((f) => f.m === m);
+      const esperados = new Set(Array.from({ length: y1 - y0 + 1 }, (_, i) => y0 + i).filter((y) => dentro({ y, m }))).size;
+      const val = (k) => fm.map((f) => f[k]).filter((v) => v != null && isFinite(v));
+      const media = (a) => (a.length ? a.reduce((s, v) => s + v, 0) / a.length : null);
+      cobertura.push(esperados ? val("P").length / esperados : 0);
+      ["T", "TM", "Tm", "P", "Tabs"].forEach((k) => n[k].push(val(k).length / Math.max(1, esperados) >= 0.8 ? media(val(k)) : null));
+    }
+    if (n.T.some((v, i) => v == null) && n.TM.every((v) => v != null) && n.Tm.every((v) => v != null)) n.T = n.TM.map((x, i) => (x + n.Tm[i]) / 2);
+    const ok = ["T", "TM", "Tm", "P"].every((k) => n[k].every((v) => v != null && isFinite(v)));
+    if (!ok) return null;
+    if (n.Tabs.some((v) => v == null)) n.Tabs = null;
+    return { ...n, anos: new Set(filas.map((f) => f.y)).size, meses: filas.length };
+  }
+
   /* ---------- Open-Meteo ---------- */
   async function json(url, que) {
     let r;
@@ -168,23 +205,46 @@
 
   /* Serie diaria 1991-2020 de ERA5-Land en un punto, reducida por Open-Meteo a la altitud indicada. */
   async function era5Land(lat, lon, alt, ini = "1991-01-01", fin = "2020-12-31") {
-    const k = `era5_${lat.toFixed(3)}_${lon.toFixed(3)}_${Math.round(alt)}_${ini}_${fin}`;
+    const k = `era5v2_${lat.toFixed(3)}_${lon.toFixed(3)}_${Math.round(alt)}_${ini}_${fin}`;
     const c = cache.get(k);
     if (c) return c;
+    const VARS = { tmed: "temperature_2m_mean", tmax: "temperature_2m_max", tmin: "temperature_2m_min", prec: "precipitation_sum" };
     const base = "https://archive-api.open-meteo.com/v1/archive?latitude=" + lat.toFixed(4) + "&longitude=" + lon.toFixed(4) +
-      `&start_date=${ini}&end_date=${fin}&elevation=${Math.round(alt)}&timezone=Europe%2FMadrid` +
-      "&daily=temperature_2m_mean,temperature_2m_max,temperature_2m_min,precipitation_sum";
-    let j, modelo = "era5_land";
-    try { j = await json(base + "&models=era5_land", "Open-Meteo (ERA5-Land)"); }
-    catch (e) { j = await json(base + "&models=era5", "Open-Meteo (ERA5)"); modelo = "era5"; }
-    const d = j.daily;
-    const serie = { fechas: d.time, tmed: d.temperature_2m_mean, tmax: d.temperature_2m_max,
-      tmin: d.temperature_2m_min, prec: d.precipitation_sum, modelo,
-      celda: { lat: j.latitude, lon: j.longitude }, elevacion: j.elevation };
-    // la serie diaria pesa ~400 kB: se resume antes de guardarla
+      `&start_date=${ini}&end_date=${fin}&elevation=${Math.round(alt)}&timezone=Europe%2FMadrid&daily=`;
+    const pedirModelo = async (modelo, vars) => {
+      const j = await json(base + vars.map((v) => VARS[v]).join(",") + "&models=" + modelo, `Open-Meteo (${modelo})`);
+      return j;
+    };
+    const huecos = (a) => (!a || !a.length ? 1 : a.filter((v) => v == null).length / a.length);
+    // 1) todo de ERA5-Land; 2) lo que falte (en Open-Meteo, la precipitación) de ERA5
+    let j, origen = {};
+    try { j = await pedirModelo("era5_land", Object.keys(VARS)); }
+    catch (e) { j = null; }
+    const serie = { fechas: j ? j.daily.time : null };
+    const faltan = [];
+    Object.keys(VARS).forEach((v) => {
+      const a = j && j.daily[VARS[v]];
+      if (a && huecos(a) < 0.02) { serie[v] = a; origen[v] = "ERA5-Land"; } else faltan.push(v);
+    });
+    let j2 = null;
+    if (faltan.length) {
+      j2 = await pedirModelo("era5", faltan);
+      serie.fechas = serie.fechas || j2.daily.time;
+      faltan.forEach((v) => {
+        const a = j2.daily[VARS[v]];
+        if (!a || huecos(a) >= 0.02) throw new Error(`Open-Meteo no ofrece ${VARS[v]} para este punto.`);
+        serie[v] = a; origen[v] = "ERA5";
+      });
+    }
+    const ref = j || j2;
     const n = root.Calc.normalesDesdeDiario(serie);
+    ["T", "TM", "Tm", "P"].forEach((x) => {
+      if (n[x].some((v) => v == null || !isFinite(v))) throw new Error(`El reanálisis ha llegado incompleto (${x}). Vuelve a intentarlo en unos minutos.`);
+    });
     const hel = root.Calc.heladasDiarias(serie);
-    const res = { normales: n, heladas: hel, modelo, celda: serie.celda, elevacion: serie.elevacion,
+    const soloLand = Object.values(origen).every((o) => o === "ERA5-Land");
+    const res = { normales: n, heladas: hel, modelo: soloLand ? "era5_land" : "era5_land+era5", origen_variables: origen,
+      celda: { lat: ref.latitude, lon: ref.longitude }, elevacion: ref.elevation,
       periodo: `${ini.slice(0, 4)}-${fin.slice(0, 4)}`, mensual_anual: serieMensual(serie) };
     cache.set(k, res, 365);
     return res;
@@ -225,7 +285,7 @@
   }
 
   const API = { ajustes, cache, leerClave, URL_ALTA_AEMET, ErrorAemet, inventarioAemet, normalesAemet,
-    interpretarNormales, coordAemet, altitudes, era5Land, municipio, aemet };
+    interpretarNormales, coordAemet, mensualesAemet, periodoAemet, altitudes, era5Land, municipio, aemet };
   if (typeof module !== "undefined" && module.exports) module.exports = API;
   else root.Fuentes = API;
 })(typeof self !== "undefined" ? self : this);

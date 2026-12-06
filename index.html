@@ -40,14 +40,18 @@ button,input,select,textarea{font:inherit;color:inherit}
 .clave{font-size:13px;border:1px solid #ffffff55;border-radius:20px;padding:6px 12px;background:#ffffff14;color:#fff;cursor:pointer;min-height:36px}
 .clave b{color:#9be3b0}.clave.ko b{color:#ffb3b3}
 .top .btn{background:#ffffff14;border-color:#ffffff55;color:#fff}
-.buscador{margin-top:22px;background:#fff;color:#16262b;border-radius:12px;padding:14px;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center;box-shadow:0 10px 30px #0003}
+.buscador{margin-top:22px;background:#fff;color:#16262b;border-radius:12px;padding:14px;display:grid;grid-template-columns:auto minmax(0,1fr) minmax(0,250px) auto;gap:10px;align-items:center;box-shadow:0 10px 30px #0003}
+.buscador select{width:100%;font-size:15px;padding:10px;min-height:48px;border:1px solid #c9d9dc;border-radius:9px;background:#fff;color:#16262b}
+.otro{grid-column:1/-1;display:none;gap:10px;align-items:center;flex-wrap:wrap;font-size:14px;color:#3b4d52}.otro.on{display:flex}
+.otro input{font-size:16px;padding:8px 10px;min-height:44px;border:1px solid #c9d9dc;border-radius:8px;color:#16262b;background:#fff}
 .seg{display:inline-flex;border:1px solid #c9d9dc;border-radius:9px;overflow:hidden}
 .seg button{border:0;background:#fff;padding:10px 16px;min-height:44px;cursor:pointer;font-size:15px;color:#16262b}
 .seg button.on{background:#103b55;color:#fff;font-weight:700}
 .buscador input{width:100%;font-size:18px;padding:10px 12px;min-height:48px;border:1px solid #c9d9dc;border-radius:9px;background:#fff;color:#16262b}
 .recientes{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
 .recientes button{background:#ffffff1c;border:1px solid #ffffff44;color:#fff;border-radius:16px;padding:5px 12px;font-size:13px;cursor:pointer;min-height:32px}
-@media(max-width:640px){.buscador{grid-template-columns:minmax(0,1fr)}.seg{justify-self:start}}
+@media(max-width:900px){.buscador{grid-template-columns:auto minmax(0,1fr)}.buscador select{grid-column:1/2}}
+@media(max-width:640px){.buscador{grid-template-columns:minmax(0,1fr)}.seg{justify-self:start}.buscador select{grid-column:auto}}
 </style>
 <header class="hero">
   <div class="wrap">
@@ -62,7 +66,9 @@ button,input,select,textarea{font:inherit;color:inherit}
     <form class="buscador" id="fBuscar" autocomplete="off">
       <div class="seg" role="group" aria-label="Tipo de búsqueda"><button type="button" class="on" data-t="coto">Coto</button><button type="button" data-t="municipio">Municipio</button></div>
       <input id="q" list="dlCotos" placeholder="Matrícula o nombre del coto (p. ej. CS-10161)" aria-label="Coto o municipio">
+      <select id="selPeriodo" aria-label="Periodo"></select>
       <button class="btn pri" id="bGen" type="submit">Generar ficha</button>
+      <div class="otro" id="otro"><span>Desde</span><input type="month" id="pIni" min="1950-01"><span>hasta</span><input type="month" id="pFin" min="1950-01"><span>(mínimo 12 meses)</span></div>
       <datalist id="dlCotos"></datalist>
     </form>
     <div class="recientes" id="recientes"></div>

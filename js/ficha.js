@@ -14,6 +14,29 @@
   const tc = (s) => String(s || "").toLowerCase().replace(/(^|[\s\-'(/])(\p{L}+)/gu, (a, b, w) =>
     b + (b && MENORES.has(w) ? w : w[0].toUpperCase() + w.slice(1)));
 
+  /* ---------- periodo ----------
+     {normal:true} = normales 1991-2020; si no, {ini:"AAAA-MM", fin:"AAAA-MM"} */
+  const MES_N = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+  function normalizarPeriodo(p) {
+    if (!p || p.normal) return { normal: true, ini: "1991-01", fin: "2020-12", etiqueta: "1991-2020", anos: 30 };
+    const ini = p.ini, fin = p.fin;
+    if (!/^\d{4}-\d{2}$/.test(ini) || !/^\d{4}-\d{2}$/.test(fin) || ini > fin) throw new Error("El periodo elegido no es válido.");
+    const meses = (+fin.slice(0, 4) - +ini.slice(0, 4)) * 12 + (+fin.slice(5) - +ini.slice(5)) + 1;
+    if (meses < 12) throw new Error("El periodo debe abarcar al menos 12 meses para poder calcular los índices.");
+    // ERA5 se publica con unos 5 días de retraso: el último mes debe estar cerrado
+    const hoy = new Date(), lim = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() - 6);
+    const finMes = new Date(+fin.slice(0, 4), +fin.slice(5), 0);
+    if (finMes > lim) {
+      const ult = new Date(lim.getFullYear(), lim.getMonth(), 0);
+      throw new Error(`Aún no hay datos completos de ${MES_N[+fin.slice(5) - 1]} de ${fin.slice(0, 4)}. El último mes disponible es ${MES_N[ult.getMonth()]} de ${ult.getFullYear()}.`);
+    }
+    const y0 = ini.slice(0, 4), y1 = fin.slice(0, 4);
+    const anual = ini.endsWith("-01") && fin.endsWith("-12");
+    const etiqueta = anual ? (y0 === y1 ? y0 : `${y0}-${y1}`) : `${MES_N[+ini.slice(5) - 1]} de ${y0} a ${MES_N[+fin.slice(5) - 1]} de ${y1}`;
+    return { normal: false, ini, fin, etiqueta, anos: Math.round(meses / 12 * 10) / 10, meses };
+  }
+  const finDeMes = (ym) => { const d = new Date(+ym.slice(0, 4), +ym.slice(5), 0); return `${ym}-${String(d.getDate()).padStart(2, "0")}`; };
+
   /* ---------- 1. ámbito ---------- */
   async function ambito(tipo, consulta) {
     if (tipo === "coto") {
@@ -46,7 +69,7 @@
   }
 
   /* ---------- 3. AEMET ---------- */
-  async function aemet(geom, zAmbito, avisos, progreso) {
+  async function aemet(geom, zAmbito, avisos, progreso, per) {
     let inv;
     try { inv = await Fuentes.inventarioAemet(); }
     catch (e) { avisos.push(`AEMET: ${e.message}`); return { error: e, candidatas: [] }; }
@@ -57,8 +80,11 @@
     const conNormales = [];
     for (const s of cand.slice(0, 6)) {
       if (conNormales.length >= 2) break;
-      progreso(`AEMET: normales de ${tc(s.nombre)}…`);
-      try { const n = await Fuentes.normalesAemet(s.id); s.normales = !!n; if (n) conNormales.push({ est: s, n }); }
+      progreso(`AEMET: ${per.normal ? "normales" : "valores de " + per.etiqueta} de ${tc(s.nombre)}…`);
+      try {
+        const n = per.normal ? await Fuentes.normalesAemet(s.id) : await Fuentes.periodoAemet(s.id, per.ini, per.fin);
+        s.normales = !!n; if (n) conNormales.push({ est: s, n });
+      }
       catch (e) { avisos.push(`AEMET (${s.id}): ${e.message}`); if (["clave", "sinclave", "red"].includes(e.tipo)) return { error: e, candidatas: cand }; }
     }
     return { candidatas: cand, conNormales };
@@ -70,23 +96,24 @@
     const valida = mejor && mejor.est.km <= UMBRAL.km && Math.abs(mejor.est.dz) <= UMBRAL.dz;
     if (modo === "aemet" && mejor) return { fuente: "AEMET", ...mejor, motivo: "Elegida manualmente." };
     if (modo === "era5" || !mejor) return { fuente: "ERA5-Land", motivo: mejor ? "Elegida manualmente." : A.error ?
-      `AEMET no ha podido consultarse: ${A.error.message}` : "No hay ninguna estación de AEMET con normales 1991-2020 a menos de 45 km del ámbito." };
-    if (valida) return { fuente: "AEMET", ...mejor, motivo: `Estación con normales a ${fmt(mejor.est.km)} km del ámbito y ${fmt(Math.abs(mejor.est.dz), 0)} m de desnivel (límites: ${UMBRAL.km} km y ${UMBRAL.dz} m).` };
-    return { fuente: "ERA5-Land", motivo: `La estación de AEMET con normales más adecuada (${tc(mejor.est.nombre)}) está a ${fmt(mejor.est.km)} km y con ${fmt(Math.abs(mejor.est.dz), 0)} m de desnivel; supera los límites de representatividad (${UMBRAL.km} km y ${UMBRAL.dz} m).`, alternativa: mejor };
+      `AEMET no ha podido consultarse: ${A.error.message}` : "No hay ninguna estación de AEMET con datos completos de ese periodo a menos de 45 km del ámbito." };
+    if (valida) return { fuente: "AEMET", ...mejor, motivo: `Estación con datos completos a ${fmt(mejor.est.km)} km del ámbito y ${fmt(Math.abs(mejor.est.dz), 0)} m de desnivel (límites: ${UMBRAL.km} km y ${UMBRAL.dz} m).` };
+    return { fuente: "ERA5-Land", motivo: `La estación de AEMET con datos más adecuada (${tc(mejor.est.nombre)}) está a ${fmt(mejor.est.km)} km y con ${fmt(Math.abs(mejor.est.dz), 0)} m de desnivel; supera los límites de representatividad (${UMBRAL.km} km y ${UMBRAL.dz} m).`, alternativa: mejor };
   }
 
   /* ---------- 5. generación completa ---------- */
-  async function generar({ tipo, consulta, fuente = "auto", capacidad = 100 }, progreso = () => {}) {
+  async function generar({ tipo, consulta, fuente = "auto", capacidad = 100, periodo = null }, progreso = () => {}) {
     const avisos = [];
+    const per = normalizarPeriodo(periodo);
     progreso("Localizando el ámbito…");
     const amb = await ambito(tipo, consulta);
     progreso("Calculando altitudes del terreno…");
     const rel = await relieve(amb.geom);
     const [lon, lat] = Geo.centroide(amb.geom);
-    progreso("Descargando ERA5-Land 1991-2020 y consultando AEMET…");
+    progreso(`Descargando el reanálisis ERA5 (${per.etiqueta}) y consultando AEMET…`);
     const [E, A] = await Promise.all([
-      Fuentes.era5Land(lat, lon, rel.media_m).catch((e) => { avisos.push(`ERA5-Land: ${e.message}`); return null; }),
-      aemet(amb.geom, rel.media_m, avisos, progreso),
+      Fuentes.era5Land(lat, lon, rel.media_m, `${per.ini}-01`, finDeMes(per.fin)).catch((e) => { avisos.push(`ERA5-Land: ${e.message}`); return null; }),
+      aemet(amb.geom, rel.media_m, avisos, progreso, per),
     ]);
     if (!E && !(A.conNormales && A.conNormales.length)) throw new Error("No se ha podido obtener ningún dato climático. " + avisos.join(" "));
     const el = elegir(fuente, A, E);
@@ -96,24 +123,25 @@
     let normales, origen;
     if (el.fuente === "AEMET") {
       normales = Calc.corregirAltitud(el.n, el.est.alt, rel.media_m);
-      origen = { organismo: "Agencia Estatal de Meteorología (AEMET)", producto: "Valores climatológicos normales 1991-2020 (AEMET OpenData)",
+      origen = { organismo: "Agencia Estatal de Meteorología (AEMET)", producto: per.normal ? "Valores climatológicos normales 1991-2020 (AEMET OpenData)" : `Valores climatológicos mensuales ${per.etiqueta} (AEMET OpenData)`,
         estacion: { indicativo: el.est.id, nombre: tc(el.est.nombre), provincia: tc(el.est.provincia), lat: el.est.lat, lon: el.est.lon,
           altitud_m: el.est.alt, distancia_km: +el.est.km.toFixed(1), desnivel_m: Math.round(el.est.dz) },
-        periodo: "1991-2020", campos_aemet: el.n.campos_aemet, correccion_altitudinal: normales.correccion };
+        periodo: per.etiqueta, anos: per.normal ? 30 : el.n.anos, campos_aemet: el.n.campos_aemet, correccion_altitudinal: normales.correccion };
     } else {
       normales = { ...E.normales, correccion: null };
-      origen = { organismo: "Copernicus Climate Change Service (ECMWF), vía Open-Meteo", producto: `Reanálisis ${E.modelo === "era5_land" ? "ERA5-Land (≈9 km)" : "ERA5 (≈25 km)"}, serie diaria agregada`,
-        celda: E.celda, periodo: E.periodo, anos: E.normales.anos,
+      origen = { organismo: "Copernicus Climate Change Service (ECMWF), vía Open-Meteo", producto: E.modelo === "era5_land" ? "Reanálisis ERA5-Land (≈9 km), serie diaria agregada"
+          : "Reanálisis ERA5-Land (≈9 km) para las temperaturas y ERA5 (≈25 km) para la precipitación, serie diaria agregada", variables: E.origen_variables,
+        celda: E.celda, periodo: per.etiqueta, anos: per.normal ? 30 : per.anos,
         correccion_altitudinal: { metodo: "reducción estadística de Open-Meteo a la altitud media del ámbito", z_destino_m: rel.media_m } };
     }
     const r = Calc.analizar(normales, { lat, capacidadSuelo: capacidad });
-    if (E && E.heladas) Object.assign(r.heladas, E.heladas, { fuente_fechas: "serie diaria ERA5-Land 1991-2020" });
+    if (E && E.heladas) Object.assign(r.heladas, E.heladas, { fuente_fechas: `serie diaria ERA5-Land ${per.etiqueta}` });
 
     // comparación entre fuentes (control de calidad)
     const comparacion = [];
-    if (E) { const x = Calc.analizar(E.normales, { lat, capacidadSuelo: capacidad }); comparacion.push(resumenFuente("ERA5-Land (en el ámbito)", x)); }
+    if (E) { try { const x = Calc.analizar(E.normales, { lat, capacidadSuelo: capacidad }); comparacion.push(resumenFuente("Reanálisis ERA5 (en el ámbito)", x)); } catch (e) { /* sin comparación */ } }
     (A.conNormales || []).forEach(({ est, n }) => {
-      const x = Calc.analizar(Calc.corregirAltitud(n, est.alt, rel.media_m), { lat, capacidadSuelo: capacidad });
+      let x; try { x = Calc.analizar(Calc.corregirAltitud(n, est.alt, rel.media_m), { lat, capacidadSuelo: capacidad }); } catch (e) { return; }
       comparacion.push(resumenFuente(`AEMET ${tc(est.nombre)} (${est.id}), corregida a ${rel.media_m} m`, x));
     });
     if (A.error && A.error.tipo === "clave") avisos.unshift("La clave de AEMET no es válida o ha caducado: se ha trabajado solo con ERA5-Land. Renuévala en Ajustes.");
@@ -125,7 +153,8 @@
       distancia_km: +s.km.toFixed(1), desnivel_m: Math.round(s.dz), normales_1991_2020: s.normales === undefined ? null : s.normales,
       utilizada: el.fuente === "AEMET" && s.id === el.est.id }));
 
-    const f = { amb, rel, centro: { lat: +lat.toFixed(5), lon: +lon.toFixed(5) }, el, origen, r, comparacion, estaciones, avisos, capacidad, E };
+    if (!per.normal && per.anos < 10) avisos.push(`El periodo ${per.etiqueta} es corto: describe las condiciones de ese periodo, no el clima del ámbito. Para caracterizar el clima en el PTOC usa la normal 1991-2020.`);
+    const f = { per, amb, rel, centro: { lat: +lat.toFixed(5), lon: +lon.toFixed(5) }, el, origen, r, comparacion, estaciones, avisos, capacidad, E };
     progreso("Dibujando gráficos y redactando el texto…");
     f.graficos = dibujar(f);
     f.texto = redactar(f);
@@ -165,16 +194,19 @@
     const p = [];
     if (el.fuente === "AEMET") {
       const e = origen.estacion, c = origen.correccion_altitudinal;
-      let s = `Para caracterizar el clima ${del} se han utilizado los valores climatológicos normales del periodo 1991-2020 de la estación de AEMET ${e.nombre} (indicativo ${e.indicativo}), situada a ${e.altitud_m} m de altitud y ${e.distancia_km === 0 ? "dentro del propio ámbito" : `a ${fmt(e.distancia_km)} km de su límite`}.`;
+      const pr = f.per;
+      let s = `${pr.normal ? `Para caracterizar el clima ${del} se han utilizado los valores climatológicos normales del periodo 1991-2020` : `Para describir las condiciones meteorológicas ${del} en ${/^\d/.test(pr.etiqueta) ? (pr.etiqueta.includes("-") ? "el periodo " : "el año ") : "el periodo de "}${pr.etiqueta} se han utilizado los valores climatológicos mensuales`} de la estación de AEMET ${e.nombre} (indicativo ${e.indicativo}), situada a ${e.altitud_m} m de altitud y ${e.distancia_km === 0 ? "dentro del propio ámbito" : `a ${fmt(e.distancia_km)} km de su límite`}.`;
       if (c && Math.abs(rel.media_m - e.altitud_m) >= 50)
         s += ` Como la altitud media ${del} es de ${rel.media_m} m (entre ${rel.min_m} y ${rel.max_m} m), las temperaturas se han trasladado a esa cota con un gradiente de 0,65 °C por cada 100 m, lo que supone ${c.delta_T_C > 0 ? "sumar" : "restar"} ${fmt(Math.abs(c.delta_T_C))} °C a los valores de la estación; la precipitación se ha mantenido sin corregir.`;
       else s += ` La altitud media ${del} (${rel.media_m} m, entre ${rel.min_m} y ${rel.max_m} m) es muy similar a la de la estación, por lo que no se ha aplicado corrección altitudinal.`;
       p.push(s);
     } else {
       const alt = el.alternativa;
-      p.push(`Para caracterizar el clima ${del} se ha empleado la serie diaria 1991-2020 del reanálisis ERA5-Land del programa Copernicus, tomada en el centro del ámbito y ajustada a su altitud media de ${rel.media_m} m (el terreno oscila entre ${rel.min_m} y ${rel.max_m} m). ` +
-        (alt ? `Se ha preferido a la estación de AEMET más próxima con normales publicadas, ${tc(alt.est.nombre)}, porque está a ${fmt(alt.est.km)} km y con ${fmt(Math.abs(alt.est.dz), 0)} m de diferencia de altitud, demasiado lejos para representar bien ${dondeArt}.`
-          : "En el entorno no hay estaciones de AEMET con normales climatológicas publicadas que puedan representar adecuadamente la zona."));
+      const mixto = f.E && f.E.modelo !== "era5_land";
+      const pr = f.per, quePer = pr.normal ? "1991-2020" : pr.etiqueta;
+      p.push(`${pr.normal ? `Para caracterizar el clima ${del}` : `Para describir las condiciones meteorológicas ${del} en ${quePer}`} se ha empleado la serie diaria ${pr.normal ? "1991-2020 " : ""}del reanálisis ${mixto ? "ERA5-Land del programa Copernicus para las temperaturas y ERA5 para la precipitación" : "ERA5-Land del programa Copernicus"}, tomada en el centro del ámbito y ajustada a su altitud media de ${rel.media_m} m (el terreno oscila entre ${rel.min_m} y ${rel.max_m} m). ` +
+        (alt ? `Se ha preferido a la estación de AEMET más próxima con datos completos, ${tc(alt.est.nombre)}, porque está a ${fmt(alt.est.km)} km y con ${fmt(Math.abs(alt.est.dz), 0)} m de diferencia de altitud, demasiado lejos para representar bien ${dondeArt}.`
+          : "En el entorno no hay estaciones de AEMET con datos completos de ese periodo que puedan representar adecuadamente la zona."));
     }
     const mf = r.mensual.find((m) => m.mes === rm.mes_frio), mc = r.mensual.find((m) => m.mes === rm.mes_calido);
     p.push(`La temperatura media anual es de ${fmt(a.T)} °C. El mes más frío es ${minus(rm.mes_frio)}, con ${fmt(mf.T)} °C de media y unas mínimas medias de ${fmt(mf.Tm)} °C, y el más cálido ${minus(rm.mes_calido)}, con ${fmt(mc.T)} °C de media y máximas medias de ${fmt(mc.TM)} °C, de modo que la amplitud térmica anual alcanza ${fmt(rm.Ic)} °C.`);
@@ -198,7 +230,7 @@
     const h = r.heladas;
     let hs = "";
     if (h.dias_helada_ano != null && h.dias_helada_ano >= 0.5) {
-      hs = `Según la serie diaria ERA5-Land, se registran de media ${fmt(h.dias_helada_ano)} días de helada al año; la primera suele presentarse hacia el ${h.primera_helada_media} y la última hacia el ${h.ultima_helada_media}, lo que deja un periodo libre de heladas de unos ${h.periodo_libre_heladas_dias} días.`;
+      hs = `Según la serie diaria ERA5-Land${f.per.normal ? "" : ` de ${f.per.etiqueta}`}, se registran de media ${fmt(h.dias_helada_ano)} días de helada al año; la primera suele presentarse hacia el ${h.primera_helada_media} y la última hacia el ${h.ultima_helada_media}, lo que deja un periodo libre de heladas de unos ${h.periodo_libre_heladas_dias} días.`;
     } else if (h.dias_helada_ano != null) hs = "Las heladas son excepcionales: la serie diaria ERA5-Land no llega a registrar de media un día de helada al año.";
     const hp = h.meses_helada_probable || [];
     if (h.meses_helada_segura.length || hp.length)
@@ -207,7 +239,9 @@
     if (hs) p.push(hs.trim());
     if (sec.meses_secos_gaussen >= 2)
       p.push(`Desde el punto de vista de la gestión cinegética, el periodo seco estival y el déficit hídrico de ${mDef.length ? lista(mDef.slice(0, 4)) : "los meses de verano"} limitan la disponibilidad de agua y de alimento verde para la fauna, aspecto que se tiene en cuenta al planificar los puntos de agua y las mejoras de hábitat.`);
-    return { titulo: "Clima", parrafos: p };
+    if (!f.per.normal && f.per.anos < 10)
+      p.push(`Conviene tener en cuenta que ${/^\d{4}$/.test(f.per.etiqueta) ? "un solo año" : "un periodo tan corto"} no basta para definir el clima, que se caracteriza con series de al menos treinta años; estos valores describen las condiciones de ${f.per.etiqueta} y pueden compararse con la normal 1991-2020 para valorar si fue un periodo más cálido, más frío, más seco o más lluvioso de lo habitual.`);
+    return { titulo: f.per.normal ? "Clima" : `Condiciones meteorológicas ${f.per.etiqueta}`, parrafos: p };
   }
 
   /* ---------- JSON para la plataforma ---------- */
@@ -232,6 +266,7 @@
       fuente_principal: { fuente: el.fuente, motivo: el.motivo, ...origen },
       estaciones_aemet_proximas: f.estaciones,
       comparacion_fuentes: f.comparacion,
+      periodo: { tipo: f.per.normal ? "normal_climatologica" : "periodo", inicio: f.per.ini, fin: f.per.fin, etiqueta: f.per.etiqueta, anos: f.per.anos },
       clima: { periodo: origen.periodo, altitud_referencia_m: rel.media_m, mensual: r.mensual, anual: r.anual },
       indices: r.indices,
       sequia: r.sequia,
@@ -243,10 +278,10 @@
       generador_ptoc: {
         clima: {
           meses: r.mensual.map((m) => ({ t: m.T, x: m.TM, n: m.Tm, p: m.P })),
-          anios: el.fuente === "AEMET" ? 30 : (origen.anos || 30),
+          anios: Math.round(origen.anos || 30),
           estacion: estacionTxt,
           periodo: origen.periodo,
-          fuente: el.fuente === "AEMET" ? "AEMET OpenData (valores climatológicos normales 1991-2020)" : "Copernicus ERA5-Land vía Open-Meteo (serie diaria 1991-2020)",
+          fuente: el.fuente === "AEMET" ? `AEMET OpenData (${f.per.normal ? "valores climatológicos normales 1991-2020" : "valores climatológicos mensuales " + f.per.etiqueta})` : `Copernicus ${f.E && f.E.modelo !== "era5_land" ? "ERA5-Land (temperatura) y ERA5 (precipitación)" : "ERA5-Land"} vía Open-Meteo (serie diaria ${f.per.etiqueta})`,
           lat: f.centro.lat,
         },
       },
@@ -263,6 +298,6 @@
     };
   }
 
-  const API = { generar, json, redactar, VERSION, UMBRAL };
+  const API = { generar, json, redactar, normalizarPeriodo, VERSION, UMBRAL };
   root.Ficha = API;
 })(typeof self !== "undefined" ? self : this);
