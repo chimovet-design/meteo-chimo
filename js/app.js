@@ -317,7 +317,7 @@ Qué hacer al importarlo:
       case "bAjustes": case "bClave": pintarClave(); $("#dAjustes").showModal(); break;
       case "bJSON": {
         b.disabled = true;
-        try { const j = await Ficha.json(actual); descargar(`${nombreBase(actual)}.json`, JSON.stringify(j, null, 1), "application/json"); toast("JSON descargado. Súbelo al Generador PTOC."); }
+        try { const j = await Ficha.json(actual); j.instrucciones_generador_ptoc = INSTR; descargar(`${nombreBase(actual)}.json`, JSON.stringify(j, null, 1), "application/json"); toast("JSON descargado. Súbelo al Generador PTOC."); }
         catch (e) { toast("No se ha podido crear el JSON: " + e.message, true); }
         b.disabled = false; break;
       }
