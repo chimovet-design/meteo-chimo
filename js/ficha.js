@@ -3,14 +3,14 @@
 (function (root) {
   "use strict";
   const { Calc, Geo, Fuentes, Graficos } = root;
-  const VERSION = "2.2.7";
+  const VERSION = "2.2.8";
   const UMBRAL = { km: 20, dz: 400 }; // estación AEMET aceptable como fuente principal
 
   const mediaArr = (a) => a.reduce((s, v) => s + v, 0) / a.length;
   const sumaArr = (a) => a.reduce((s, v) => s + v, 0);
   const fmt = (x, d = 1) => (x == null ? "–" : Number(x).toLocaleString("es-ES", { minimumFractionDigits: d, maximumFractionDigits: d }));
   const minus = (s) => s.toLowerCase();
-  const lista = (a) => (a.length <= 1 ? a.join("") : a.slice(0, -1).join(", ") + " y " + a[a.length - 1]);
+  const lista = (a) => (a.length <= 1 ? a.join("") : a.slice(0, -1).join(", ") + (a.some((x) => / y /.test(x)) ? ", y " : " y ") + a[a.length - 1]);
   const percentil = (a, p) => { const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; };
   const MENORES = new Set(["de", "del", "la", "las", "el", "los", "y", "i", "d", "l", "dels", "les"]);
   const tc = (s) => String(s || "").toLowerCase().replace(/(^|[\s\-'(/])(\p{L}+)/gu, (a, b, w) =>
@@ -187,7 +187,18 @@
     if (!per.normal && E) {
       progreso("Comparando con la normal 1991-2020…");
       const En = await Fuentes.era5Land(lat, lon, rel.media_m).catch(() => null);
-      if (En) anom = { ...Calc.anomalias(E.normales, En.normales), referencia: "Reanálisis ERA5 en el mismo punto y altitud, 1991-2020", normal_serie_anual: En.serie_anual };
+      if (En) anom = { ...Calc.anomalias(E.normales, En.normales), fuente: "ERA5", referencia: "Reanálisis ERA5 en el mismo punto y altitud, 1991-2020", normal_serie_anual: En.serie_anual };
+    }
+    // si la fuente principal es una estación de AEMET con normal publicada, se compara la estación consigo misma
+    let anomEra5 = anom;
+    if (!per.normal && el.fuente === "AEMET") {
+      const Na = await Fuentes.normalesAemet(el.est.id).catch(() => null);
+      const completo = (n) => n && ["T", "P"].every((k) => Array.isArray(n[k]) && n[k].length === 12 && n[k].every((v) => v != null));
+      if (completo(Na) && completo(el.n)) anom = { ...Calc.anomalias(el.n, Na), fuente: "AEMET", referencia: `Normal 1991-2020 de la estación de AEMET ${tc(el.est.nombre)} (${el.est.id})` };
+      else if (anom) {
+        const Pe = anom.anual.P_periodo, Pa = Math.round(el.n.P.reduce((x, y) => x + (y || 0), 0));
+        if (Pa > 0 && Math.abs(Pe - Pa) / Pa > 0.25) anom.cautela_P = { P_estacion: Pa, P_reanalisis: Pe };
+      }
     }
     const complementos = E ? { extremos: E.extremos, viento: E.viento || null, humedad_relativa_pct: exA.humedad_relativa_pct || E.humedad_relativa_pct,
       eto_fao56_mm: E.eto_fao56_mm, nieve_cm: E.nieve_cm, viento_max_medio_kmh: E.viento_max_medio_kmh } : { extremos: null };
@@ -195,7 +206,7 @@
     const serieAnual = { era5: E ? E.serie_anual : [], aemet: el.fuente === "AEMET" && el.n.serie_anual ? el.n.serie_anual : [] };
 
     const f = { per, amb, rel, centro: { lat: +lat.toFixed(5), lon: +lon.toFixed(5) }, el, origen, r, comparacion, estaciones, avisos, capacidad, E,
-      gradiente, anom, complementos, serieAnual };
+      gradiente, anom, anomEra5, complementos, serieAnual };
     progreso("Dibujando gráficos y redactando el texto…");
     f.graficos = dibujar(f);
     f.texto = redactar(f);
@@ -224,7 +235,7 @@
       { id: "balance_hidrico", titulo: "Balance hídrico de Thornthwaite", svg: bal, ancho_cm: 16 },
       { id: "mapa_estaciones", titulo: "Situación de las estaciones meteorológicas", svg: mapa, ancho_cm: 15 },
       ...(f.serieAnual.era5.length >= 2 ? [{ id: "serie_anual", titulo: "Temperatura y precipitación año a año", ancho_cm: 16,
-        svg: Graficos.serieAnual({ titulo: `Año a año · ${tit}`, serie: f.serieAnual.era5, normal: f.anom ? f.anom.anual : (f.per.normal ? { T_normal: f.E.normales && mediaArr(f.E.normales.T), P_normal: f.E.normales && sumaArr(f.E.normales.P) } : null) }) }] : []),
+        svg: Graficos.serieAnual({ titulo: `Año a año · ${tit}`, serie: f.serieAnual.era5, normal: f.anomEra5 ? f.anomEra5.anual : (f.per.normal ? { T_normal: f.E.normales && mediaArr(f.E.normales.T), P_normal: f.E.normales && sumaArr(f.E.normales.P) } : null) }) }] : []),
       ...(f.complementos.viento ? [{ id: "rosa_vientos", titulo: "Rosa de vientos", ancho_cm: 11,
         svg: Graficos.rosa({ titulo: `Rosa de vientos · ${tit}`, rosa: f.complementos.viento.rosa, subtitulo: `ERA5 · ${f.per.etiqueta} · dirección dominante diaria` }) }] : []),
     ];
@@ -290,7 +301,10 @@ function redactar(f) {
     }
     const h = r.heladas;
     let hs = "";
-    if (h.era5_infravalora) {
+    const sinHeladas = h.dias_helada_ano_aemet != null && h.dias_helada_ano_aemet < 0.5;
+    if (sinHeladas) {
+      hs = `Las heladas son prácticamente inexistentes: la estación de AEMET ${h.estacion_heladas} no llega a registrar de media un día de helada al año, y el reanálisis tampoco.`;
+    } else if (h.era5_infravalora) {
       hs = "";
     } else if (h.dias_helada_ano != null && h.dias_helada_ano >= 0.5) {
       hs = `Según la serie diaria ERA5-Land${f.per.normal ? "" : ` de ${f.per.etiqueta}`}, ${h.dias_helada_ano_aemet != null ? "" : `se registran de media ${fmt(h.dias_helada_ano)} días de helada al año; `}la primera helada suele presentarse hacia el ${h.primera_helada_media} y la última hacia el ${h.ultima_helada_media}, lo que deja un periodo libre de heladas de unos ${h.periodo_libre_heladas_dias} días.`;
@@ -302,7 +316,7 @@ function redactar(f) {
     if (hs && h.dias_helada_ano_aemet == null && h.dias_helada_ano != null) hs += " Conviene tener presente que el reanálisis suaviza las temperaturas mínimas, de modo que en hondonadas y fondos de valle las heladas pueden ser más frecuentes y prolongadas.";
     if (hs) p.push(hs.trim());
     // heladas medidas en estación
-    if (h.dias_helada_ano_aemet != null)
+    if (h.dias_helada_ano_aemet != null && !sinHeladas)
       p.push(`En cuanto al número de heladas, la estación de AEMET ${h.estacion_heladas} registra de media ${fmt(h.dias_helada_ano_aemet)} días al año, dato medido que se toma como referencia porque el reanálisis tiende a suavizar las mínimas${f.rel.media_m < f.el.est.alt ? ", teniendo en cuenta que la estación está algo más alta que la media del ámbito" : ""}.${h.era5_infravalora ? " Por la misma razón no se incluyen las fechas de primera y última helada del reanálisis, que acortarían en exceso el periodo de heladas." : ""}`);
     // extremos
     const ex = f.complementos.extremos;
@@ -335,7 +349,11 @@ function redactar(f) {
     if (f.anom) {
       const an = f.anom.anual;
       const secos = f.anom.mensual.filter((m) => m.dP_pct != null && m.dP_pct <= -40 && m.P_normal >= 10).map((m) => minus(m.mes));
-      p.push(`Para comparar con la normal 1991-2020 se ha usado el reanálisis ERA5 en el mismo punto para los dos periodos${f.origen && f.el.fuente === "AEMET" ? ", por lo que las cifras difieren algo de las de la estación" : ""}. Con esa referencia, ${f.per.etiqueta} fue ${Math.abs(an.dT) < 0.15 ? "similar en temperatura" : `${fmt(Math.abs(an.dT))} °C más ${an.dT > 0 ? "cálido" : "frío"}`} y ${Math.abs(an.dP_pct) < 5 ? "parecido en precipitación" : `un ${Math.abs(an.dP_pct)} % más ${an.dP_pct < 0 ? "seco" : "lluvioso"}`} (${an.P_periodo} mm frente a ${an.P_normal} mm)${secos.length ? `, con lluvias muy por debajo de lo normal en ${lista(secos)}` : ""}.`);
+      const cmp = `${f.per.etiqueta} fue ${Math.abs(an.dT) < 0.15 ? "similar en temperatura" : `${fmt(Math.abs(an.dT))} °C más ${an.dT > 0 ? "cálido" : "frío"}`} y ${Math.abs(an.dP_pct) < 5 ? "parecido en precipitación" : `un ${Math.abs(an.dP_pct)} % más ${an.dP_pct < 0 ? "seco" : "lluvioso"}`} (${an.P_periodo} mm frente a ${an.P_normal} mm)${secos.length ? `, con lluvias muy por debajo de lo normal en ${lista(secos)}` : ""}`;
+      if (f.anom.fuente === "AEMET")
+        p.push(`Comparado con la normal 1991-2020 de la propia estación de ${tc(f.el.est.nombre)}, ${cmp}. Ambas cifras son las de la estación, sin la corrección por altitud.`);
+      else
+        p.push(`Para comparar con la normal 1991-2020 se ha usado el reanálisis ERA5 en el mismo punto para los dos periodos${f.el.fuente === "AEMET" ? ", porque la estación no tiene normal publicada; por eso las cifras difieren de las de la estación" : ""}. Con esa referencia, ${cmp}.${f.anom.cautela_P ? ` El reanálisis da aquí bastante más lluvia que la estación (${f.anom.cautela_P.P_reanalisis} frente a ${f.anom.cautela_P.P_estacion} mm en el periodo), por lo que la comparación de la precipitación debe tomarse con cautela.` : ""}`);
     }
     if (sec.meses_secos_gaussen >= 2)
       p.push(`Desde el punto de vista de la gestión cinegética, el periodo seco y el déficit hídrico, ${mDef.length ? `concentrado ${tramosDef}` : "propio de los meses de verano"}, limitan la disponibilidad de agua y de alimento verde para la fauna, aspecto que se tiene en cuenta al planificar los puntos de agua y las mejoras de hábitat.`);

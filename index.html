@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>METEO-Chimo 2.2.7</title>
+<title>METEO-Chimo 2.2.8</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='24' cy='22' r='12' fill='%23f2b134'/%3E%3Cpath d='M18 46h30a10 10 0 0 0 0-20 14 14 0 0 0-27 4 8 8 0 0 0-3 16z' fill='%231e7180'/%3E%3C/svg%3E">
 <style>
 /* VOICE: herramienta de despacho técnico, rápida y sobria
@@ -60,7 +60,7 @@ button,input,select,textarea{font:inherit;color:inherit}
     <div class="top">
       <div class="marca">
         <svg width="64" height="64" viewBox="0 0 64 64" aria-hidden="true"><circle cx="24" cy="22" r="12" fill="#f2b134"/><g stroke="#f2b134" stroke-width="3" stroke-linecap="round"><path d="M24 3v4M8 22H4M11 9l3 3M37 9l-3 3"/></g><path d="M18 46h30a10 10 0 0 0 0-20 14 14 0 0 0-27 4 8 8 0 0 0-3 16z" fill="#fff"/><g stroke="#9fd3d6" stroke-width="3" stroke-linecap="round"><path d="M24 52l-2 6M34 52l-2 6M44 52l-2 6"/></g></svg>
-        <div><h1>METEO<span>-</span>Chimo <small class="ver" id="ver" data-v="2.2.7" title="Versión de la aplicación">v2.2.7</small></h1><p>Ficha climática de cotos y municipios de la Comunitat Valenciana</p></div>
+        <div><h1>METEO<span>-</span>Chimo <small class="ver" id="ver" data-v="2.2.8" title="Versión de la aplicación">v2.2.8</small></h1><p>Ficha climática de cotos y municipios de la Comunitat Valenciana</p></div>
       </div>
       <button class="clave" id="bClave" type="button">Clave AEMET: <b id="claveEst">…</b></button>
       <button class="btn" id="bAjustes" type="button">Ajustes</button>
@@ -191,12 +191,12 @@ pre{white-space:pre-wrap;font-size:12px;background:var(--bg);padding:10px;border
 </dialog>
 <div id="toast" role="status" aria-live="polite" style="position:fixed;right:16px;bottom:16px;max-width:min(440px,92vw);background:#103b55;color:#fff;padding:12px 16px;border-radius:10px;box-shadow:0 8px 26px #0005;opacity:0;transform:translateY(8px);transition:.2s;pointer-events:none;z-index:9"></div>
 
-<script src="js/calc.js?v=2.2.7"></script>
-<script src="js/geo.js?v=2.2.7"></script>
-<script src="js/fuentes.js?v=2.2.7"></script>
-<script src="js/graficos.js?v=2.2.7"></script>
-<script src="js/ficha.js?v=2.2.7"></script>
-<script src="js/app.js?v=2.2.7"></script>
+<script src="js/calc.js?v=2.2.8"></script>
+<script src="js/geo.js?v=2.2.8"></script>
+<script src="js/fuentes.js?v=2.2.8"></script>
+<script src="js/graficos.js?v=2.2.8"></script>
+<script src="js/ficha.js?v=2.2.8"></script>
+<script src="js/app.js?v=2.2.8"></script>
 <script>
 (function () {
   var b = document.getElementById("ver"), esperada = b.getAttribute("data-v"), real = (window.Ficha && Ficha.VERSION) || "?";
