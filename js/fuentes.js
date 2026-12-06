@@ -133,11 +133,16 @@
     const n = { T: col(usados.T), TM: col(usados.TM), Tm: col(usados.Tm), P: col(usados.P), Tabs: col(usados.Tabs) };
     if (!n.T && n.TM && n.Tm) n.T = n.TM.map((x, i) => (x + n.Tm[i]) / 2);
     const ok = ["T", "TM", "Tm", "P"].every((k) => n[k] && n[k].every((v) => v != null && isFinite(v)));
-    return ok ? { ...n, campos_aemet: usados } : null;
+    const extra = {};
+    [["dias_helada", "nt_00"], ["dias_30", "nt_30"], ["dias_lluvia_1mm", "np_010"], ["dias_nieve", "n_nie"], ["humedad_relativa_pct", "hr"]].forEach(([nom, pref]) => {
+      const c = campo(pref); if (!c) return;
+      const v = col(c); if (v.filter((x) => x != null).length >= 11) extra[nom] = v;
+    });
+    return ok ? { ...n, campos_aemet: usados, extra } : null;
   }
 
   async function normalesAemet(id) {
-    const k = "norm_" + id;
+    const k = "norm2_" + id;
     const c = cache.get(k);
     if (c !== null) return c || null;
     const datos = await aemet(`/valores/climatologicos/normales/estacion/${encodeURIComponent(id)}`);
@@ -148,13 +153,14 @@
 
   /* Valores mensuales de un año concreto (climatologías mensuales/anuales). Se pide año a año. */
   async function mensualesAemet(id, anio) {
-    const k = `mens_${id}_${anio}`;
+    const k = `mens2_${id}_${anio}`;
     const c = cache.get(k);
     if (c !== null) return c || [];
     const datos = await aemet(`/valores/climatologicos/mensualesanuales/datos/anioini/${anio}/aniofin/${anio}/estacion/${encodeURIComponent(id)}`);
     const filas = (Array.isArray(datos) ? datos : []).map((f) => {
       const m = /^(\d{4})-(\d{1,2})$/.exec(String(f.fecha || ""));
-      return m && +m[2] <= 12 ? { y: +m[1], m: +m[2], T: num(f.tm_mes), TM: num(f.tm_max), Tm: num(f.tm_min), P: num(f.p_mes), Tabs: num(f.ta_min) } : null;
+      return m && +m[2] <= 12 ? { y: +m[1], m: +m[2], T: num(f.tm_mes), TM: num(f.tm_max), Tm: num(f.tm_min), P: num(f.p_mes), Tabs: num(f.ta_min),
+        Tmax_abs: num(f.ta_max), hel: num(f.nt_00), c30: num(f.nt_30), llu: num(f.np_010 ?? f.n_llu), nie: num(f.n_nie), hr: num(f.hr), pmax: num(f.p_max) } : null;
     }).filter(Boolean);
     const anioCerrado = anio < new Date().getFullYear();
     cache.set(k, filas.length ? filas : false, anioCerrado ? 180 : 3);
@@ -180,7 +186,16 @@
     const ok = ["T", "TM", "Tm", "P"].every((k) => n[k].every((v) => v != null && isFinite(v)));
     if (!ok) return null;
     if (n.Tabs.some((v) => v == null)) n.Tabs = null;
-    return { ...n, anos: new Set(filas.map((f) => f.y)).size, meses: filas.length };
+    // días señalados medios por mes (solo si la estación los publica en casi todos los meses)
+    const extra = {};
+    [["dias_helada", "hel"], ["dias_30", "c30"], ["dias_lluvia_1mm", "llu"], ["dias_nieve", "nie"], ["humedad_relativa_pct", "hr"]].forEach(([nom, k]) => {
+      const v = Array.from({ length: 12 }, (_, i) => { const a = filas.filter((f) => f.m === i + 1 && f[k] != null).map((f) => f[k]); return a.length ? a.reduce((x, y) => x + y, 0) / a.length : null; });
+      if (v.filter((x) => x != null).length >= 11) extra[nom] = v.map((x) => (x == null ? null : Math.round(x * 10) / 10));
+    });
+    const anuales = {};
+    filas.forEach((f) => { const a = (anuales[f.y] = anuales[f.y] || { n: 0, T: 0, P: 0, hel: 0, nhel: 0 }); a.n++; a.T += f.T ?? 0; a.P += f.P ?? 0; if (f.hel != null) { a.hel += f.hel; a.nhel++; } });
+    const serie_anual = Object.entries(anuales).filter(([, a]) => a.n === 12).map(([y, a]) => ({ ano: +y, T: Math.round(a.T / 12 * 10) / 10, P: Math.round(a.P), dias_helada: a.nhel === 12 ? a.hel : null }));
+    return { ...n, anos: new Set(filas.map((f) => f.y)).size, meses: filas.length, extra, serie_anual };
   }
 
   /* ---------- Open-Meteo ---------- */
@@ -205,7 +220,7 @@
 
   /* Serie diaria 1991-2020 de ERA5-Land en un punto, reducida por Open-Meteo a la altitud indicada. */
   async function era5Land(lat, lon, alt, ini = "1991-01-01", fin = "2020-12-31") {
-    const k = `era5v2_${lat.toFixed(3)}_${lon.toFixed(3)}_${Math.round(alt)}_${ini}_${fin}`;
+    const k = `era5v3_${lat.toFixed(3)}_${lon.toFixed(3)}_${Math.round(alt)}_${ini}_${fin}`;
     const c = cache.get(k);
     if (c) return c;
     const VARS = { tmed: "temperature_2m_mean", tmax: "temperature_2m_max", tmin: "temperature_2m_min", prec: "precipitation_sum" };
@@ -242,10 +257,21 @@
       if (n[x].some((v) => v == null || !isFinite(v))) throw new Error(`El reanálisis ha llegado incompleto (${x}). Vuelve a intentarlo en unos minutos.`);
     });
     const hel = root.Calc.heladasDiarias(serie);
+    // variables complementarias (viento, humedad, nieve, ETo) de ERA5; si alguna no existe, se sigue sin ella
+    const OPC = { dir: "wind_direction_10m_dominant", vmax: "wind_speed_10m_max", nieve: "snowfall_sum", eto: "et0_fao_evapotranspiration", hr: "relative_humidity_2m_mean" };
+    for (const grupo of [Object.keys(OPC), ["dir", "vmax", "nieve", "eto"]]) {
+      try {
+        const jo = await json(base + grupo.map((v) => OPC[v]).join(",") + "&models=era5", "Open-Meteo (variables complementarias)");
+        if (jo.daily.time.length === serie.fechas.length) grupo.forEach((v) => { serie[v] = jo.daily[OPC[v]]; });
+        break;
+      } catch (e) { /* se prueba sin humedad; si tampoco, sin complementarias */ }
+    }
+    const C = root.Calc;
+    const extra = { serie_anual: C.serieAnual(serie, lat), extremos: C.extremos(serie), ...C.vientoHumedad(serie) };
     const soloLand = Object.values(origen).every((o) => o === "ERA5-Land");
     const res = { normales: n, heladas: hel, modelo: soloLand ? "era5_land" : "era5_land+era5", origen_variables: origen,
       celda: { lat: ref.latitude, lon: ref.longitude }, elevacion: ref.elevation,
-      periodo: `${ini.slice(0, 4)}-${fin.slice(0, 4)}`, mensual_anual: serieMensual(serie) };
+      periodo: `${ini.slice(0, 4)}-${fin.slice(0, 4)}`, ...extra };
     cache.set(k, res, 365);
     return res;
   }

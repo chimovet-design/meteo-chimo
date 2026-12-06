@@ -281,7 +281,116 @@
     };
   }
 
-  const API = { MESES, GRADIENTE, corregirAltitud, etpThornthwaite, balanceHidrico, rivasMartinez,
+  /* ---------- estadísticas de la serie diaria ---------- */
+  const SECTORES = ["N", "NE", "E", "SE", "S", "SO", "O", "NO"];
+  const fechaTxt = (f) => { const d = new Date(f + "T12:00:00Z"); return `${d.getUTCDate()} de ${MESES[d.getUTCMonth()].toLowerCase()} de ${d.getUTCFullYear()}`; };
+
+  /* Año a año: T, P, ETP y déficit (Thornthwaite con los meses de ese año) y días señalados. */
+  function serieAnual(d, lat, cap = 100) {
+    const anos = {};
+    d.fechas.forEach((f, i) => {
+      const y = +f.slice(0, 4), m = +f.slice(5, 7) - 1;
+      const a = (anos[y] = anos[y] || { dias: 0, T: Array.from({ length: 12 }, () => []), P: Array(12).fill(0), Pn: Array(12).fill(0), hel: 0, c35: 0, tro: 0, llu: 0, pmax: 0, tmax: -99, tmin: 99 });
+      a.dias++;
+      if (d.tmed[i] != null) a.T[m].push(d.tmed[i]);
+      if (d.prec[i] != null) { a.P[m] += d.prec[i]; a.Pn[m]++; if (d.prec[i] >= 1) a.llu++; a.pmax = Math.max(a.pmax, d.prec[i]); }
+      if (d.tmin[i] != null) { if (d.tmin[i] <= 0) a.hel++; if (d.tmin[i] >= 20) a.tro++; a.tmin = Math.min(a.tmin, d.tmin[i]); }
+      if (d.tmax[i] != null) { if (d.tmax[i] >= 35) a.c35++; a.tmax = Math.max(a.tmax, d.tmax[i]); }
+    });
+    return Object.entries(anos).filter(([, a]) => a.dias >= 360 && a.T.every((t) => t.length >= 25)).map(([y, a]) => {
+      const T = a.T.map(mean);
+      const etp = etpThornthwaite(T, lat);
+      const bal = balanceHidrico(a.P, etp, cap);
+      return { ano: +y, T: r1(mean(T)), P: Math.round(sum(a.P)), ETP: Math.round(sum(etp)), deficit: Math.round(sum(bal.map((b) => b.D))),
+        meses_secos: a.P.filter((p, i) => p < 2 * T[i]).length, dias_helada: a.hel, dias_35: a.c35, noches_tropicales: a.tro,
+        dias_lluvia: a.llu, p_max_24h: r1(a.pmax), t_max_abs: r1(a.tmax), t_min_abs: r1(a.tmin) };
+    });
+  }
+
+  /* Extremos absolutos, días señalados por mes y rachas secas. */
+  function extremos(d) {
+    const nAnos = new Set(d.fechas.map((f) => f.slice(0, 4))).size || 1;
+    const porMes = Array.from({ length: 12 }, () => ({ hel: 0, c30: 0, c35: 0, tro: 0, llu: 0, nie: 0 }));
+    let tmax = { v: -99 }, tmin = { v: 99 }, pmax = { v: -1 }, racha = 0, rachaMax = { n: 0 }, ini = null;
+    const rachasAno = {};
+    d.fechas.forEach((f, i) => {
+      const m = +f.slice(5, 7) - 1, pm = porMes[m];
+      const x = d.tmax[i], n = d.tmin[i], p = d.prec[i];
+      if (n != null) { if (n <= 0) pm.hel++; if (n >= 20) pm.tro++; if (n < tmin.v) tmin = { v: n, f }; }
+      if (x != null) { if (x >= 30) pm.c30++; if (x >= 35) pm.c35++; if (x > tmax.v) tmax = { v: x, f }; }
+      if (p != null) {
+        if (p >= 1) pm.llu++;
+        if (p > pmax.v) pmax = { v: p, f };
+        if (p < 1) { if (!racha) ini = f; racha++; } else racha = 0;
+        if (racha > rachaMax.n) rachaMax = { n: racha, ini, fin: f };
+        const y = f.slice(0, 4); rachasAno[y] = Math.max(rachasAno[y] || 0, racha);
+      }
+      if (d.nieve && d.nieve[i] != null && d.nieve[i] >= 0.5) pm.nie++;
+    });
+    const r = (k) => porMes.map((p) => r1(p[k] / nAnos));
+    const tot = (k) => r1(porMes.reduce((s, p) => s + p[k], 0) / nAnos);
+    return {
+      t_max_abs: { valor: r1(tmax.v), fecha: tmax.f, texto: fechaTxt(tmax.f) },
+      t_min_abs: { valor: r1(tmin.v), fecha: tmin.f, texto: fechaTxt(tmin.f) },
+      p_max_24h: { valor: r1(pmax.v), fecha: pmax.f, texto: fechaTxt(pmax.f) },
+      racha_seca_max: { dias: rachaMax.n, desde: rachaMax.ini, hasta: rachaMax.fin, texto: rachaMax.ini ? `del ${fechaTxt(rachaMax.ini)} al ${fechaTxt(rachaMax.fin)}` : null },
+      racha_seca_media_anual: r1(mean(Object.values(rachasAno))),
+      mensual: { dias_helada: r("hel"), dias_30: r("c30"), dias_35: r("c35"), noches_tropicales: r("tro"), dias_lluvia_1mm: r("llu"), dias_nieve: d.nieve ? r("nie") : null },
+      anual: { dias_helada: tot("hel"), dias_30: tot("c30"), dias_35: tot("c35"), noches_tropicales: tot("tro"), dias_lluvia_1mm: tot("llu"), dias_nieve: d.nieve ? tot("nie") : null },
+      criterio: "Helada: mínima ≤ 0 °C; noche tropical: mínima ≥ 20 °C; día de lluvia: ≥ 1 mm; día de nieve: ≥ 0,5 cm de nieve; racha seca: días seguidos con menos de 1 mm.",
+    };
+  }
+
+  /* Rosa de vientos (8 rumbos) con la dirección dominante diaria; velocidad y humedad mensuales. */
+  function vientoHumedad(d) {
+    const out = {};
+    if (d.dir && d.dir.some((v) => v != null)) {
+      const cnt = Array(8).fill(0), vel = Array(8).fill(0);
+      let n = 0;
+      d.dir.forEach((g, i) => {
+        if (g == null) return;
+        const s = Math.round(((g % 360) + 360) % 360 / 45) % 8;
+        cnt[s]++; vel[s] += d.vmax && d.vmax[i] != null ? d.vmax[i] : 0; n++;
+      });
+      const est = (ms) => {
+        const c = Array(8).fill(0);
+        d.dir.forEach((g, i) => { if (g != null && ms.includes(+d.fechas[i].slice(5, 7))) c[Math.round(((g % 360) + 360) % 360 / 45) % 8]++; });
+        return SECTORES[c.indexOf(Math.max(...c))];
+      };
+      out.viento = {
+        rosa: SECTORES.map((s, i) => ({ rumbo: s, frecuencia_pct: r1((100 * cnt[i]) / n), racha_media_kmh: cnt[i] ? r1(vel[i] / cnt[i]) : null })),
+        dominante: SECTORES[cnt.indexOf(Math.max(...cnt))],
+        dominante_por_estacion: { invierno: est([12, 1, 2]), primavera: est([3, 4, 5]), verano: est([6, 7, 8]), otono: est([9, 10, 11]) },
+        criterio: "Dirección dominante de cada día (de donde sopla el viento) a 10 m; velocidad: máxima diaria a 10 m.",
+      };
+    }
+    const mens = (arr, agg) => {
+      if (!arr || !arr.some((v) => v != null)) return null;
+      const acc = Array.from({ length: 12 }, () => ({}));
+      d.fechas.forEach((f, i) => {
+        if (arr[i] == null) return;
+        const y = f.slice(0, 4), m = +f.slice(5, 7) - 1, a = (acc[m][y] = acc[m][y] || { s: 0, n: 0 });
+        a.s += arr[i]; a.n++;
+      });
+      return acc.map((o) => { const v = Object.values(o); return v.length ? r1(mean(v.map((a) => (agg === "sum" ? a.s : a.s / a.n)))) : null; });
+    };
+    out.humedad_relativa_pct = mens(d.hr, "mean");
+    out.eto_fao56_mm = mens(d.eto, "sum");
+    out.viento_max_medio_kmh = mens(d.vmax, "mean");
+    out.nieve_cm = mens(d.nieve, "sum");
+    return out;
+  }
+
+  /* Diferencias de un periodo frente a la normal (misma fuente y mismo punto). */
+  function anomalias(per, nor) {
+    const z = (x) => (Math.abs(x) < 0.05 ? 0 : r1(x));
+    const m = MESES.map((mes, i) => ({ mes, dT: z(per.T[i] - nor.T[i]), P_periodo: Math.round(per.P[i]), P_normal: Math.round(nor.P[i]),
+      dP_pct: nor.P[i] > 0 ? Math.round((100 * (per.P[i] - nor.P[i])) / nor.P[i]) : null }));
+    const Tp = mean(per.T), Tn = mean(nor.T), Pp = sum(per.P), Pn = sum(nor.P);
+    return { mensual: m, anual: { T_periodo: r1(Tp), T_normal: r1(Tn), dT: z(Tp - Tn), P_periodo: Math.round(Pp), P_normal: Math.round(Pn), dP_pct: Math.round((100 * (Pp - Pn)) / Pn) } };
+  }
+
+  const API = { MESES, GRADIENTE, serieAnual, extremos, vientoHumedad, anomalias, corregirAltitud, etpThornthwaite, balanceHidrico, rivasMartinez,
     termicidadCompensada, normalesDesdeDiario, heladas, heladasDiarias, periodos, analizar, horasLuz };
   if (typeof module !== "undefined" && module.exports) module.exports = API;
   else root.Calc = API;

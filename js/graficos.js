@@ -153,6 +153,60 @@
     return svg(W, H, o);
   }
 
+  /* ---------- serie año a año: barras de precipitación y línea de temperatura ---------- */
+  function serieAnual(d) {
+    const W = 820, H = 460, x0 = 70, x1 = 750, yTop = 90, yBot = 380;
+    const S = d.serie, n = S.length;
+    const Pn = d.normal && d.normal.P_normal, Tn = d.normal && d.normal.T_normal;
+    const pMax = Math.ceil(Math.max(...S.map((a) => a.P), Pn || 0) * 1.1 / 100) * 100;
+    const ts = S.map((a) => a.T).concat(Tn != null ? [Tn] : []);
+    const tMin = Math.floor(Math.min(...ts) - 1), tMax = Math.ceil(Math.max(...ts) + 1);
+    const yP = (v) => yBot - (v / pMax) * (yBot - yTop);
+    const yT = (v) => yBot - ((v - tMin) / (tMax - tMin)) * (yBot - yTop);
+    const cw = (x1 - x0) / n, xm = (i) => x0 + (i + 0.5) * cw;
+    let o = "";
+    for (let v = 0; v <= pMax; v += pMax > 600 ? 200 : 100)
+      o += `<line x1="${x0}" x2="${x1}" y1="${yP(v)}" y2="${yP(v)}" stroke="#e4e4e4"/>` + txt(x0 - 8, yP(v) + 4, v, { a: "end", fs: 12, c: C.P });
+    for (let t = tMin; t <= tMax; t += tMax - tMin > 8 ? 2 : 1) o += txt(x1 + 8, yT(t) + 4, t, { fs: 12, c: C.T });
+    o += txt(x0 - 8, yTop - 14, "mm", { a: "end", b: 1, c: C.P }) + txt(x1 + 8, yTop - 14, "°C", { b: 1, c: C.T });
+    S.forEach((a, i) => {
+      const seco = Pn && a.P < 0.8 * Pn;
+      o += `<rect x="${xm(i) - cw * 0.32}" y="${yP(a.P)}" width="${cw * 0.64}" height="${yBot - yP(a.P)}" fill="${seco ? "#d98c3f" : C.P}" opacity=".8"/>`;
+      if (n <= 15 || i % 2 === 0) o += txt(xm(i), yBot + 18, n > 12 ? String(a.ano).slice(2) : a.ano, { a: "middle", fs: 12 });
+    });
+    if (Pn) o += `<line x1="${x0}" x2="${x1}" y1="${yP(Pn)}" y2="${yP(Pn)}" stroke="${C.P}" stroke-dasharray="6 4" stroke-width="1.6"/>` + txt(x0 + 4, yP(Pn) - 5, `P normal ${f0(Pn)} mm`, { fs: 11, c: C.P });
+    if (Tn != null) o += `<line x1="${x0}" x2="${x1}" y1="${yT(Tn)}" y2="${yT(Tn)}" stroke="${C.T}" stroke-dasharray="6 4" stroke-width="1.6"/>` + txt(x1 - 4, yT(Tn) - 5, `T normal ${f1(Tn)} °C`, { fs: 11, c: C.T, a: "end" });
+    o += `<polyline points="${S.map((a, i) => `${xm(i)},${yT(a.T)}`).join(" ")}" fill="none" stroke="${C.T}" stroke-width="2.6"/>`;
+    S.forEach((a, i) => { o += `<circle cx="${xm(i)}" cy="${yT(a.T)}" r="3.5" fill="${C.T}"/>`; });
+    o += `<line x1="${x0}" x2="${x1}" y1="${yBot}" y2="${yBot}" stroke="${C.eje}"/>`;
+    o += txt(24, 32, d.titulo, { fs: 18, b: 1, c: C.g1 });
+    o += txt(24, 54, `Precipitación anual (barras; en naranja, años con menos del 80 % de la normal) y temperatura media anual (línea)`, { fs: 12, c: C.gris });
+    o += txt(24, H - 18, "Fuente: reanálisis ERA5 en el ámbito. Líneas discontinuas: normal 1991-2020 en el mismo punto.", { fs: 11, c: C.gris });
+    return svg(W, H, o);
+  }
+
+  /* ---------- rosa de vientos (frecuencia de la dirección dominante diaria) ---------- */
+  function rosa(d) {
+    const W = 560, H = 560, cx = 280, cy = 300, R = 190;
+    const fmax = Math.max(...d.rosa.map((x) => x.frecuencia_pct), 1);
+    const esc5 = Math.ceil(fmax / 8) * 8; // anillos cada 2, 4, 6… % exactos
+    let o = "";
+    for (let k = 1; k <= 4; k++) {
+      const r = (R * k) / 4;
+      o += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="#dcdcdc"/>` + `<text x="${cx + 4}" y="${cy - r - 3}" font-size="10" fill="${C.gris}" stroke="#fff" stroke-width="3" paint-order="stroke">${f0((esc5 * k) / 4)} %</text>`;
+    }
+    d.rosa.forEach((x, i) => {
+      const a0 = ((i * 45 - 20) * Math.PI) / 180, a1 = ((i * 45 + 20) * Math.PI) / 180, r = (R * x.frecuencia_pct) / esc5;
+      const p = (a, rr) => `${cx + rr * Math.sin(a)},${cy - rr * Math.cos(a)}`;
+      o += `<path d="M ${cx} ${cy} L ${p(a0, r)} A ${r} ${r} 0 0 1 ${p(a1, r)} Z" fill="${C.g2}" fill-opacity=".8" stroke="#fff"/>`;
+      const al = (i * 45 * Math.PI) / 180;
+      o += txt(cx + (R + 24) * Math.sin(al), cy - (R + 24) * Math.cos(al) + 5, x.rumbo, { a: "middle", b: 1, fs: 14 });
+    });
+    o += txt(24, 32, d.titulo, { fs: 17, b: 1, c: C.g1 });
+    o += txt(24, 52, d.subtitulo, { fs: 12, c: C.gris });
+    return svg(W, H, o);
+  }
+
   /* SVG -> PNG (data URL) a 2×, para insertarlo en el Word. Solo en navegador. */
   function aPng(svgTxt, escala = 2) {
     return new Promise((ok, mal) => {
@@ -171,7 +225,7 @@
     });
   }
 
-  const API = { climodiagrama, balance, mapa, aPng };
+  const API = { climodiagrama, balance, mapa, serieAnual, rosa, aPng };
   if (typeof module !== "undefined" && module.exports) module.exports = API;
   else root.Graficos = API;
 })(typeof self !== "undefined" ? self : this);

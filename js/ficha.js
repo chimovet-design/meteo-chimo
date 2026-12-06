@@ -3,9 +3,11 @@
 (function (root) {
   "use strict";
   const { Calc, Geo, Fuentes, Graficos } = root;
-  const VERSION = "2.0.0";
+  const VERSION = "2.2.0";
   const UMBRAL = { km: 20, dz: 400 }; // estación AEMET aceptable como fuente principal
 
+  const mediaArr = (a) => a.reduce((s, v) => s + v, 0) / a.length;
+  const sumaArr = (a) => a.reduce((s, v) => s + v, 0);
   const fmt = (x, d = 1) => (x == null ? "–" : Number(x).toLocaleString("es-ES", { minimumFractionDigits: d, maximumFractionDigits: d }));
   const minus = (s) => s.toLowerCase();
   const lista = (a) => (a.length <= 1 ? a.join("") : a.slice(0, -1).join(", ") + " y " + a[a.length - 1]);
@@ -154,7 +156,37 @@
       utilizada: el.fuente === "AEMET" && s.id === el.est.id }));
 
     if (!per.normal && per.anos < 10) avisos.push(`El periodo ${per.etiqueta} es corto: describe las condiciones de ese periodo, no el clima del ámbito. Para caracterizar el clima en el PTOC usa la normal 1991-2020.`);
-    const f = { per, amb, rel, centro: { lat: +lat.toFixed(5), lon: +lon.toFixed(5) }, el, origen, r, comparacion, estaciones, avisos, capacidad, E };
+    // --- datos complementarios ---
+    // heladas medidas en la estación de AEMET (más fiables que el reanálisis en hondonadas)
+    const exA = el.fuente === "AEMET" ? (el.n.extra || {}) : {};
+    if (exA.dias_helada) {
+      const d = exA.dias_helada.reduce((a, b) => a + (b || 0), 0);
+      r.heladas.dias_helada_ano_aemet = Math.round(d * 10) / 10;
+      r.heladas.estacion_heladas = `${tc(el.est.nombre)} (${el.est.alt} m)`;
+      if (r.heladas.dias_helada_ano != null && d > 1.4 * r.heladas.dias_helada_ano + 3)
+        avisos.push(`La estación de AEMET registra ${fmt(d, 0)} días de helada al año frente a ${fmt(r.heladas.dias_helada_ano, 0)} del reanálisis: ERA5 suaviza las mínimas en hondonadas y fondos de valle, así que para las heladas manda el dato de AEMET.`);
+    }
+    // clima en la zona baja y en la zona alta del ámbito
+    const gradiente = [["zona_baja", rel.p10_m], ["media", rel.media_m], ["zona_alta", rel.p90_m]].map(([k, z]) => {
+      const x = Calc.analizar(Calc.corregirAltitud(normales, rel.media_m, z), { lat, capacidadSuelo: capacidad });
+      const rm = x.indices.rivas_martinez;
+      return { zona: k, altitud_m: z, T: x.anual.T, Tm_mes_frio: x.anual.Tm_mes_frio, TM_mes_calido: x.anual.TM_mes_calido, P: x.anual.P, ETP: x.anual.ETP,
+        Itc: rm.Itc, Io: rm.Io, termotipo: rm.termotipo, ombrotipo: rm.ombrotipo, piso: rm.piso_bioclimatico, meses_helada_segura: x.heladas.meses_helada_segura.length };
+    });
+    // comparación con la normal 1991-2020 (misma fuente y mismo punto: ERA5)
+    let anom = null;
+    if (!per.normal && E) {
+      progreso("Comparando con la normal 1991-2020…");
+      const En = await Fuentes.era5Land(lat, lon, rel.media_m).catch(() => null);
+      if (En) anom = { ...Calc.anomalias(E.normales, En.normales), referencia: "Reanálisis ERA5 en el mismo punto y altitud, 1991-2020", normal_serie_anual: En.serie_anual };
+    }
+    const complementos = E ? { extremos: E.extremos, viento: E.viento || null, humedad_relativa_pct: exA.humedad_relativa_pct || E.humedad_relativa_pct,
+      eto_fao56_mm: E.eto_fao56_mm, nieve_cm: E.nieve_cm, viento_max_medio_kmh: E.viento_max_medio_kmh } : { extremos: null };
+    if (exA.dias_helada && complementos.extremos) complementos.dias_aemet = exA;
+    const serieAnual = { era5: E ? E.serie_anual : [], aemet: el.fuente === "AEMET" && el.n.serie_anual ? el.n.serie_anual : [] };
+
+    const f = { per, amb, rel, centro: { lat: +lat.toFixed(5), lon: +lon.toFixed(5) }, el, origen, r, comparacion, estaciones, avisos, capacidad, E,
+      gradiente, anom, complementos, serieAnual };
     progreso("Dibujando gráficos y redactando el texto…");
     f.graficos = dibujar(f);
     f.texto = redactar(f);
@@ -182,6 +214,10 @@
       { id: "climodiagrama", titulo: "Climodiagrama de Walter-Lieth", svg: climo, ancho_cm: 16 },
       { id: "balance_hidrico", titulo: "Balance hídrico de Thornthwaite", svg: bal, ancho_cm: 16 },
       { id: "mapa_estaciones", titulo: "Situación de las estaciones meteorológicas", svg: mapa, ancho_cm: 15 },
+      ...(f.serieAnual.era5.length >= 2 ? [{ id: "serie_anual", titulo: "Temperatura y precipitación año a año", ancho_cm: 16,
+        svg: Graficos.serieAnual({ titulo: `Año a año · ${tit}`, serie: f.serieAnual.era5, normal: f.anom ? f.anom.anual : (f.per.normal ? { T_normal: f.E.normales && mediaArr(f.E.normales.T), P_normal: f.E.normales && sumaArr(f.E.normales.P) } : null) }) }] : []),
+      ...(f.complementos.viento ? [{ id: "rosa_vientos", titulo: "Rosa de vientos", ancho_cm: 11,
+        svg: Graficos.rosa({ titulo: `Rosa de vientos · ${tit}`, rosa: f.complementos.viento.rosa, subtitulo: `ERA5 · ${f.per.etiqueta} · dirección dominante diaria` }) }] : []),
     ];
   }
 
@@ -230,13 +266,49 @@
     const h = r.heladas;
     let hs = "";
     if (h.dias_helada_ano != null && h.dias_helada_ano >= 0.5) {
-      hs = `Según la serie diaria ERA5-Land${f.per.normal ? "" : ` de ${f.per.etiqueta}`}, se registran de media ${fmt(h.dias_helada_ano)} días de helada al año; la primera suele presentarse hacia el ${h.primera_helada_media} y la última hacia el ${h.ultima_helada_media}, lo que deja un periodo libre de heladas de unos ${h.periodo_libre_heladas_dias} días.`;
+      hs = `Según la serie diaria ERA5-Land${f.per.normal ? "" : ` de ${f.per.etiqueta}`}, ${h.dias_helada_ano_aemet != null ? "" : `se registran de media ${fmt(h.dias_helada_ano)} días de helada al año; `}la primera helada suele presentarse hacia el ${h.primera_helada_media} y la última hacia el ${h.ultima_helada_media}, lo que deja un periodo libre de heladas de unos ${h.periodo_libre_heladas_dias} días.`;
     } else if (h.dias_helada_ano != null) hs = "Las heladas son excepcionales: la serie diaria ERA5-Land no llega a registrar de media un día de helada al año.";
     const hp = h.meses_helada_probable || [];
     if (h.meses_helada_segura.length || hp.length)
       hs = (h.meses_helada_segura.length ? `Siguiendo el criterio de Emberger, la helada es segura en ${lista(h.meses_helada_segura.map(minus))}` : "Siguiendo el criterio de Emberger, no hay meses de helada segura") +
         (hp.length ? `${h.meses_helada_segura.length ? " y probable en" : ", aunque es probable en"} ${lista(hp.map(minus))}. ` : ". ") + hs;
     if (hs) p.push(hs.trim());
+    // heladas medidas en estación
+    if (h.dias_helada_ano_aemet != null)
+      p.push(`En cuanto al número de heladas, la estación de AEMET ${h.estacion_heladas} registra de media ${fmt(h.dias_helada_ano_aemet)} días al año, dato medido que se toma como referencia porque el reanálisis tiende a suavizar las mínimas${f.rel.media_m < f.el.est.alt ? ", teniendo en cuenta que la estación está algo más alta que la media del ámbito" : ""}.`);
+    // extremos
+    const ex = f.complementos.extremos;
+    if (ex) {
+      const ea = ex.anual;
+      p.push(`Según la serie diaria del reanálisis para ${f.per.etiqueta}, la temperatura más alta fue de ${fmt(ex.t_max_abs.valor)} °C (${ex.t_max_abs.texto}) y la más baja de ${fmt(ex.t_min_abs.valor)} °C (${ex.t_min_abs.texto}). De media se cuentan ${fmt(ea.dias_35)} días al año con máximas de 35 °C o más${ea.noches_tropicales >= 1 ? ` y ${fmt(ea.noches_tropicales)} noches tropicales` : ""}. Llueve al menos 1 mm unos ${fmt(ea.dias_lluvia_1mm, 0)} días al año; la mayor precipitación en un día fue de ${fmt(ex.p_max_24h.valor)} mm (${ex.p_max_24h.texto}) y la racha seca más larga duró ${ex.racha_seca_max.dias} días, ${ex.racha_seca_max.texto}.${ea.dias_nieve != null && ea.dias_nieve >= 0.5 ? ` La nieve aparece unos ${fmt(ea.dias_nieve)} días al año.` : ""}`);
+    }
+    // gradiente interno
+    const gb = f.gradiente[0], ga = f.gradiente[2];
+    if (ga.altitud_m - gb.altitud_m >= 100) {
+      const mismo = gb.piso === ga.piso;
+      p.push(`Dentro del ${amb.tipo === "coto" ? "coto" : "término"}, entre las zonas bajas (en torno a ${gb.altitud_m} m) y las altas (en torno a ${ga.altitud_m} m) la temperatura media pasa de ${fmt(gb.T)} a ${fmt(ga.T)} °C. ${mismo ? `Todo el ámbito queda dentro del piso ${minus(gb.piso || "")}.` : `Las zonas bajas corresponden al piso ${minus(gb.piso || "")} y las altas al ${minus(ga.piso || "")}, diferencia que se refleja en la vegetación y en el uso del territorio por la fauna.`}`);
+    }
+    // viento y humedad
+    const vi = f.complementos.viento, hr = f.complementos.humedad_relativa_pct;
+    const RUMBO = { N: "norte", NE: "nordeste", E: "levante", SE: "sudeste", S: "sur", SO: "suroeste", O: "poniente", NO: "noroeste" };
+    if (vi || hr) {
+      let t = "";
+      if (vi) {
+        const pe = vi.dominante_por_estacion;
+        t += `El viento dominante es de ${RUMBO[vi.dominante]}${pe.verano !== vi.dominante ? `, aunque en verano predomina el de ${RUMBO[pe.verano]}` : ""}${pe.invierno !== vi.dominante && pe.invierno !== pe.verano ? ` y en invierno el de ${RUMBO[pe.invierno]}` : ""}.`;
+      }
+      if (hr && hr.every((v) => v != null)) {
+        const iMin = hr.indexOf(Math.min(...hr)), iMax = hr.indexOf(Math.max(...hr));
+        t += ` La humedad relativa media oscila entre el ${fmt(hr[iMin], 0)} % de ${MES_N[iMin]} y el ${fmt(hr[iMax], 0)} % de ${MES_N[iMax]}.`;
+      }
+      p.push(t.trim());
+    }
+    // comparación con la normal
+    if (f.anom) {
+      const an = f.anom.anual;
+      const secos = f.anom.mensual.filter((m) => m.dP_pct != null && m.dP_pct <= -40 && m.P_normal >= 10).map((m) => minus(m.mes));
+      p.push(`Comparado con la normal 1991-2020 calculada en el mismo punto con la misma fuente, ${f.per.etiqueta} fue ${Math.abs(an.dT) < 0.15 ? "similar en temperatura" : `${fmt(Math.abs(an.dT))} °C más ${an.dT > 0 ? "cálido" : "frío"}`} y ${Math.abs(an.dP_pct) < 5 ? "parecido en precipitación" : `un ${Math.abs(an.dP_pct)} % más ${an.dP_pct < 0 ? "seco" : "lluvioso"}`} (${an.P_periodo} mm frente a ${an.P_normal} mm)${secos.length ? `, con déficits marcados en ${lista(secos)}` : ""}.`);
+    }
     if (sec.meses_secos_gaussen >= 2)
       p.push(`Desde el punto de vista de la gestión cinegética, el periodo seco estival y el déficit hídrico de ${mDef.length ? lista(mDef.slice(0, 4)) : "los meses de verano"} limitan la disponibilidad de agua y de alimento verde para la fauna, aspecto que se tiene en cuenta al planificar los puntos de agua y las mejoras de hábitat.`);
     if (!f.per.normal && f.per.anos < 10)
@@ -270,6 +342,15 @@
       clima: { periodo: origen.periodo, altitud_referencia_m: rel.media_m, mensual: r.mensual, anual: r.anual },
       indices: r.indices,
       sequia: r.sequia,
+      serie_anual: f.serieAnual,
+      extremos: f.complementos.extremos,
+      dias_senalados_aemet: f.complementos.dias_aemet || null,
+      gradiente_interno: f.gradiente,
+      viento: f.complementos.viento || null,
+      humedad_relativa_mensual_pct: f.complementos.humedad_relativa_pct || null,
+      eto_fao56_mensual_mm: f.complementos.eto_fao56_mm || null,
+      nieve_mensual_cm: f.complementos.nieve_cm || null,
+      comparacion_normal: f.anom,
       estacionalidad: r.estacionalidad,
       heladas: r.heladas,
       graficos,

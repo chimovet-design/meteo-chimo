@@ -25,7 +25,12 @@ def era5(qs):
         pr.append(round(random.expovariate(1) * P[m] / 9, 1) if random.random() < 0.3 else 0.0)
         d += timedelta(days=1)
     pedidas = qs["daily"][0].split(",")
-    todo = {"time": t, "temperature_2m_mean": me, "temperature_2m_max": mx, "temperature_2m_min": mn, "precipitation_sum": pr}
+    todo = {"time": t, "temperature_2m_mean": me, "temperature_2m_max": mx, "temperature_2m_min": mn, "precipitation_sum": pr,
+            "wind_direction_10m_dominant": [round((290 + random.gauss(0, 60)) % 360) for _ in t],
+            "wind_speed_10m_max": [round(abs(random.gauss(22, 8)), 1) for _ in t],
+            "snowfall_sum": [round(random.random() * 3, 1) if (v < 1 and random.random() < 0.2) else 0.0 for v in me],
+            "et0_fao_evapotranspiration": [round(max(0.3, 0.25 * v), 2) for v in me],
+            "relative_humidity_2m_mean": [round(min(98, max(30, 85 - 1.5 * v + random.gauss(0, 6))), 1) for v in me]}
     if qs.get("models", [""])[0] == "era5_land":  # como en Open-Meteo real: ERA5-Land sin precipitación
         todo["precipitation_sum"] = [None] * len(t)
     return {"latitude": float(qs["latitude"][0]), "longitude": float(qs["longitude"][0]), "elevation": z,
@@ -62,7 +67,8 @@ def rutas(route):
             if "mens" in u:
                 y = int(u.split("mens")[1])
                 return js([{"indicativo": "8489X", "fecha": f"{y}-{m+1}", "tm_mes": f"{T[m]+0.8:.1f}", "tm_max": f"{T[m]+0.8+A[m]+1:.1f}",
-                            "tm_min": f"{T[m]+0.8-A[m]:.1f}", "p_mes": f"{P[m]*0.7:.1f}", "ta_min": f"{T[m]-A[m]-6:.1f}(12)"} for m in range(12)]
+                            "tm_min": f"{T[m]+0.8-A[m]:.1f}", "p_mes": f"{P[m]*0.7:.1f}", "ta_min": f"{T[m]-A[m]-6:.1f}(12)",
+                            "nt_00": str(max(0, round(14 - 1.6 * T[m]))), "np_010": "5", "hr": str(round(80 - 1.2 * T[m]))} for m in range(12)]
                           + [{"indicativo": "8489X", "fecha": f"{y}-13", "tm_mes": "15"}], ctype="application/json;charset=ISO-8859-15")
             return js(INV if "inv" in u else (NORM if "norm8489X" in u else []), ctype="application/json;charset=ISO-8859-15")
         m2 = re.search(r"mensualesanuales/datos/anioini/(\d{4})/aniofin/\d{4}/estacion/([^?]+)", u)

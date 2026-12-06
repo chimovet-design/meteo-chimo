@@ -204,6 +204,7 @@
         <div><h4>Heladas</h4><p>Seguras: ${esc(h.meses_helada_segura.join(", ") || "ninguna")}</p><p>Probables: ${esc((h.meses_helada_probable || []).join(", ") || "ninguna")}</p>${h.dias_helada_ano != null ? `<p>${fmt(h.dias_helada_ano)} días/año${h.primera_helada_media ? ` · del ${esc(h.primera_helada_media)} al ${esc(h.ultima_helada_media)}` : ""}</p>` : ""}</div>
         <div><h4>Precipitación</h4><p>Régimen ${esc(r.estacionalidad.regimen)}</p><p>${Object.entries(r.estacionalidad.por_estacion_mm).map(([k, v]) => `${k} ${v}`).join(" · ")} mm</p></div>
       </div></section>
+      ${bloquesExtra(f)}
       <section class="bloque texto"><h3>Texto para el apartado de clima <button class="btn" type="button" id="bTexto2">Copiar</button></h3>${f.texto.parrafos.map((p) => `<p>${esc(p)}</p>`).join("")}</section>
       <section class="bloque"><h3>Fuentes y control</h3>
         <p><b>Comparación entre fuentes</b> (si difieren mucho, conviene revisar cuál representa mejor el coto):</p>
@@ -213,6 +214,66 @@
         <div class="scroll"><table><thead><tr><th>Estación</th><th>Indicativo</th><th>Altitud</th><th>Distancia</th><th>Desnivel</th><th>Normales</th></tr></thead><tbody>
         ${f.estaciones.map((s) => `<tr><td>${s.utilizada ? "<b>" : ""}${esc(s.nombre)}${s.utilizada ? "</b> (utilizada)" : ""}</td><td>${esc(s.indicativo)}</td><td>${s.altitud_m} m</td><td>${fmt(s.distancia_km)} km</td><td>${s.desnivel_m > 0 ? "+" : ""}${s.desnivel_m} m</td><td>${s.normales_1991_2020 == null ? "no consultada" : s.normales_1991_2020 ? "sí" : "no"}</td></tr>`).join("") || `<tr><td colspan="6">Sin datos de AEMET</td></tr>`}</tbody></table></div>
       </section>`;
+  }
+
+  /* ---------- tablas complementarias ---------- */
+  function bloquesExtra(f) {
+    const M3 = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
+    const v = (x, d = 1) => (x == null ? "–" : fmt(x, d));
+    let h = "";
+    const g = f.gradiente;
+    if (g) h += `<section class="bloque"><h3>Clima dentro del ${f.amb.tipo === "coto" ? "coto" : "término"} <small class="n">zonas baja (percentil 10 de altitud), media y alta (percentil 90)</small></h3><div class="scroll"><table>
+      <thead><tr><th>Zona</th><th>Altitud</th><th>T media</th><th>Mín. mes frío</th><th>Máx. mes cálido</th><th>P</th><th>ETP</th><th>Itc</th><th>Io</th><th>Piso bioclimático</th></tr></thead><tbody>
+      ${g.map((z) => `<tr><td>${{ zona_baja: "Baja", media: "Media", zona_alta: "Alta" }[z.zona]}</td><td>${z.altitud_m} m</td><td>${v(z.T)}</td><td>${v(z.Tm_mes_frio)}</td><td>${v(z.TM_mes_calido)}</td><td>${v(z.P, 0)}</td><td>${v(z.ETP, 0)}</td><td>${z.Itc}</td><td>${v(z.Io, 2)}</td><td>${esc(z.piso || "–")}</td></tr>`).join("")}
+      </tbody></table></div><small class="n">Temperaturas trasladadas con 0,65 °C/100 m; la precipitación no se corrige con la altitud.</small></section>`;
+    const an = f.anom;
+    if (an) h += `<section class="bloque"><h3>Comparación con la normal 1991-2020 <small class="n">${esc(an.referencia)}</small></h3>
+      <div class="kpi"><div><span>Temperatura</span><b>${an.anual.dT > 0 ? "+" : ""}${v(an.anual.dT)} °C</b><span>${v(an.anual.T_periodo)} frente a ${v(an.anual.T_normal)} °C</span></div>
+      <div><span>Precipitación</span><b>${an.anual.dP_pct > 0 ? "+" : ""}${an.anual.dP_pct} %</b><span>${an.anual.P_periodo} frente a ${an.anual.P_normal} mm</span></div></div>
+      <div class="scroll"><table><thead><tr><th>Mes</th>${M3.map((m) => `<th>${m}</th>`).join("")}</tr></thead><tbody>
+      <tr><td>ΔT (°C)</td>${an.mensual.map((m) => `<td>${Math.abs(m.dT) < 0.05 ? "0,0" : (m.dT > 0 ? "+" : "") + v(m.dT)}</td>`).join("")}</tr>
+      <tr><td>P periodo (mm)</td>${an.mensual.map((m) => `<td>${m.P_periodo}</td>`).join("")}</tr>
+      <tr><td>P normal (mm)</td>${an.mensual.map((m) => `<td>${m.P_normal}</td>`).join("")}</tr>
+      <tr><td>ΔP (%)</td>${an.mensual.map((m) => `<td${m.dP_pct <= -40 ? ' class="seco"' : ""}>${m.dP_pct == null ? "–" : (m.dP_pct > 0 ? "+" : "") + m.dP_pct}</td>`).join("")}</tr>
+      </tbody></table></div></section>`;
+    const sa = f.serieAnual;
+    if (sa && sa.era5.length) {
+      const ae = Object.fromEntries((sa.aemet || []).map((a) => [a.ano, a]));
+      const conA = (sa.aemet || []).length > 0;
+      h += `<section class="bloque"><h3>Serie año a año <small class="n">reanálisis ERA5 en el ámbito${conA ? " y estación AEMET" : ""}</small></h3><div class="scroll"><table>
+        <thead><tr><th>Año</th><th>T</th><th>P</th><th>ETP</th><th>Déficit</th><th>Meses secos</th><th>Días helada</th><th>Días ≥ 35 °C</th><th>Noches trop.</th><th>Días lluvia</th><th>P máx. 24 h</th>${conA ? "<th>T AEMET</th><th>P AEMET</th><th>Helada AEMET</th>" : ""}</tr></thead><tbody>
+        ${sa.era5.map((a) => `<tr><td>${a.ano}</td><td>${v(a.T)}</td><td>${a.P}</td><td>${a.ETP}</td><td>${a.deficit}</td><td>${a.meses_secos}</td><td>${a.dias_helada}</td><td>${a.dias_35}</td><td>${a.noches_tropicales}</td><td>${a.dias_lluvia}</td><td>${v(a.p_max_24h)}</td>${conA ? `<td>${v(ae[a.ano] && ae[a.ano].T)}</td><td>${ae[a.ano] ? ae[a.ano].P : "–"}</td><td>${ae[a.ano] && ae[a.ano].dias_helada != null ? ae[a.ano].dias_helada : "–"}</td>` : ""}</tr>`).join("")}
+        </tbody></table></div><small class="n">ERA5 tiende a dar menos heladas y extremos más suaves que una estación, sobre todo en hondonadas.</small></section>`;
+    }
+    const c = f.complementos || {}, ex = c.extremos;
+    if (ex) {
+      const ea = ex.anual, em = ex.mensual, A = c.dias_aemet;
+      const fila = (t, arr, d = 1) => (arr ? `<tr><td>${t}</td>${arr.map((x) => `<td>${v(x, d)}</td>`).join("")}</tr>` : "");
+      h += `<section class="bloque"><h3>Extremos y días clave <small class="n">serie diaria ${esc(f.per.etiqueta)}</small></h3>
+        <div class="kpi">
+          <div><span>Máxima absoluta</span><b>${v(ex.t_max_abs.valor)} °C</b><span>${esc(ex.t_max_abs.texto)}</span></div>
+          <div><span>Mínima absoluta</span><b>${v(ex.t_min_abs.valor)} °C</b><span>${esc(ex.t_min_abs.texto)}</span></div>
+          <div><span>Máx. lluvia en 24 h</span><b>${v(ex.p_max_24h.valor)} mm</b><span>${esc(ex.p_max_24h.texto)}</span></div>
+          <div><span>Racha seca más larga</span><b>${ex.racha_seca_max.dias} días</b><span>${esc(ex.racha_seca_max.texto || "")}</span></div>
+          <div><span>Días de helada / año</span><b>${v(ea.dias_helada)}</b><span>${f.r.heladas.dias_helada_ano_aemet != null ? `AEMET: ${v(f.r.heladas.dias_helada_ano_aemet)}` : "reanálisis"}</span></div>
+          <div><span>Días ≥ 35 °C / año</span><b>${v(ea.dias_35)}</b><span>noches tropicales: ${v(ea.noches_tropicales)}</span></div>
+        </div>
+        <div class="scroll"><table><thead><tr><th>Media por mes</th>${M3.map((m) => `<th>${m}</th>`).join("")}</tr></thead><tbody>
+        ${fila("Días de helada", em.dias_helada)}${A && A.dias_helada ? fila("Días de helada (AEMET)", A.dias_helada) : ""}
+        ${fila("Días ≥ 30 °C", em.dias_30)}${fila("Días ≥ 35 °C", em.dias_35)}${fila("Noches tropicales", em.noches_tropicales)}
+        ${fila("Días de lluvia ≥ 1 mm", em.dias_lluvia_1mm)}${fila("Días de nieve", em.dias_nieve)}
+        ${fila("Humedad relativa (%)", c.humedad_relativa_pct, 0)}${fila("ETo FAO-56 (mm)", c.eto_fao56_mm, 0)}${fila("Racha máx. viento (km/h)", c.viento_max_medio_kmh, 0)}
+        </tbody></table></div><small class="n">${esc(ex.criterio)}</small></section>`;
+    }
+    if (c.viento) {
+      const vi = c.viento, pe = vi.dominante_por_estacion;
+      h += `<section class="bloque"><h3>Viento <small class="n">dirección dominante diaria</small></h3><div class="scroll"><table>
+        <thead><tr><th>Rumbo</th>${vi.rosa.map((x) => `<th>${x.rumbo}</th>`).join("")}</tr></thead><tbody>
+        <tr><td>Frecuencia (%)</td>${vi.rosa.map((x) => `<td>${v(x.frecuencia_pct)}</td>`).join("")}</tr>
+        <tr><td>Racha media (km/h)</td>${vi.rosa.map((x) => `<td>${v(x.racha_media_kmh, 0)}</td>`).join("")}</tr></tbody></table></div>
+        <p>Dominante: <b>${vi.dominante}</b> · invierno ${pe.invierno} · primavera ${pe.primavera} · verano ${pe.verano} · otoño ${pe.otono}</p></section>`;
+    }
+    return h;
   }
 
   function descargar(nombre, contenido, tipoMime) {
@@ -234,7 +295,14 @@ Qué hacer al importarlo:
 2. Guarda además en S.clima.meteo los bloques j.indices (Rivas-Martínez: It, Itc, Io, Ios2, termotipo, ombrotipo, piso_bioclimatico; Thornthwaite; Martonne; Emberger), j.heladas, j.sequia, j.estacionalidad, j.ambito.altitud y j.fuente_principal, para usarlos al redactar el 3.4 y el 3.5 (piso bioclimático).
 3. j.texto_ptoc.parrafos es el texto del apartado de clima ya redactado: ofrécelo como texto propuesto del 3.4, editable.
 4. j.graficos es una lista de figuras {id, titulo, ancho_cm, svg, png_base64}: climodiagrama de Walter-Lieth, balance hídrico y mapa de estaciones. Para el Word usa png_base64 (PNG a 2×) con el ancho_cm indicado y el título como pie de figura.
-5. En el resumen de importación indica la fuente (j.fuente_principal.fuente y j.fuente_principal.motivo) y muestra j.avisos si los hay.`;
+5. En el resumen de importación indica la fuente (j.fuente_principal.fuente y j.fuente_principal.motivo), el periodo (j.periodo.etiqueta) y muestra j.avisos si los hay.
+6. Bloques complementarios para tablas del Word (todos opcionales; si vienen a null, no se ponen):
+   - j.serie_anual.era5 y j.serie_anual.aemet: tabla año a año (T, P, ETP, déficit, meses secos, días de helada, días ≥ 35 °C, noches tropicales, días de lluvia, P máxima en 24 h).
+   - j.extremos: máxima y mínima absolutas con fecha, lluvia máxima en 24 h, racha seca más larga y días señalados por mes (j.extremos.mensual) y por año (j.extremos.anual).
+   - j.gradiente_interno: clima y piso bioclimático en la zona baja, media y alta del coto (útil para el 3.5 de vegetación).
+   - j.comparacion_normal: diferencias mensuales y anuales del periodo frente a 1991-2020.
+   - j.viento (rosa de vientos y dominante por estación), j.humedad_relativa_mensual_pct, j.eto_fao56_mensual_mm, j.nieve_mensual_cm, j.dias_senalados_aemet.
+   - j.heladas.dias_helada_ano_aemet: si existe, es el número de heladas de referencia (medido en estación).`;
 
   /* ---------- eventos ---------- */
   document.addEventListener("click", async (ev) => {
