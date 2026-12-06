@@ -66,8 +66,8 @@
         ? "No se puede conectar con el puente de AEMET. Revisa su dirección en Ajustes."
         : "El navegador no puede conectar con AEMET (bloqueo de origen cruzado o sin red). Configura el puente en Ajustes.", "red");
     }
-    if (r.status === 429 && intento < 2) {
-      await new Promise((ok) => setTimeout(ok, 4000 * (intento + 1)));
+    if (r.status === 429 && intento < 3) {
+      await new Promise((ok) => setTimeout(ok, [6000, 12000, 20000][intento]));
       return pedir(url, intento + 1);
     }
     if (r.status === 401) throw new ErrorAemet("AEMET rechaza la clave (no válida o caducada). Renuévala en Ajustes.", "clave");
@@ -78,7 +78,15 @@
   }
 
   /* Petición en dos pasos: AEMET responde con un enlace temporal a los datos. */
-  async function aemet(ruta) {
+  async function aemet(ruta, intento = 0) {
+    try { return await aemet1(ruta); }
+    catch (e) {
+      // AEMET limita las consultas por minuto: se espera y se reintenta antes de rendirse
+      if (e.tipo === "limite" && intento < 3) { await new Promise((ok) => setTimeout(ok, [8000, 15000, 25000][intento])); return aemet(ruta, intento + 1); }
+      throw e;
+    }
+  }
+  async function aemet1(ruta) {
     const clave = ajustes.clave;
     if (!clave) throw new ErrorAemet("No hay clave de AEMET guardada. Pégala en Ajustes.", "sinclave");
     const sep = ruta.includes("?") ? "&" : "?";

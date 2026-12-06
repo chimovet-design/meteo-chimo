@@ -3,7 +3,7 @@
 (function (root) {
   "use strict";
   const { Calc, Geo, Fuentes, Graficos } = root;
-  const VERSION = "2.2.6";
+  const VERSION = "2.2.7";
   const UMBRAL = { km: 20, dz: 400 }; // estación AEMET aceptable como fuente principal
 
   const mediaArr = (a) => a.reduce((s, v) => s + v, 0) / a.length;
@@ -87,7 +87,10 @@
         const n = per.normal ? await Fuentes.normalesAemet(s.id) : await Fuentes.periodoAemet(s.id, per.ini, per.fin);
         s.normales = !!n; if (n) conNormales.push({ est: s, n });
       }
-      catch (e) { avisos.push(`AEMET (${s.id}): ${e.message}`); if (["clave", "sinclave", "red"].includes(e.tipo)) return { error: e, candidatas: cand }; }
+      catch (e) {
+        if (e.tipo === "limite") return { error: e, candidatas: cand, conNormales, limitado: tc(s.nombre) };
+        avisos.push(`AEMET (${s.id}): ${e.message}`); if (["clave", "sinclave", "red"].includes(e.tipo)) return { error: e, candidatas: cand };
+      }
     }
     return { candidatas: cand, conNormales };
   }
@@ -119,6 +122,9 @@
     ]);
     if (!E && !(A.conNormales && A.conNormales.length)) throw new Error("No se ha podido obtener ningún dato climático. " + avisos.join(" "));
     const el = elegir(fuente, A, E);
+    // si AEMET cortó las consultas antes de revisar estaciones mejor situadas, no se da una ficha que podría usar una fuente peor
+    if (A.limitado && fuente !== "era5" && el.fuente !== "AEMET")
+      throw new Error(`AEMET ha limitado las consultas mientras se revisaba la estación de ${A.limitado}, así que no se han podido comprobar todas las estaciones cercanas. Espera un minuto y vuelve a pulsar «Generar ficha»: lo ya descargado queda guardado y la segunda vez va más rápido.`);
     if (el.fuente === "ERA5-Land" && !E) throw new Error("ERA5-Land no está disponible y AEMET no ofrece normales adecuadas. " + avisos.join(" "));
 
     // normales a la altitud del ámbito
@@ -262,16 +268,16 @@ function redactar(f) {
     const sec = r.sequia;
     let sp = `La precipitación media es de ${fmt(a.P, 0)} mm al año. ${est.orden[0]} es la estación más lluviosa (${pe[est.orden[0]]} mm) y ${minus(est.orden[3])} la más seca (${pe[est.orden[3]]} mm), con un régimen estacional de tipo ${est.regimen}.`;
     sp += sec.meses_secos_gaussen
-      ? ` Aplicando el criterio de Gaussen (precipitación inferior al doble de la temperatura) resultan ${sec.meses_secos_gaussen} meses secos, ${sec.periodos_secos.map((x) => x.meses === 1 ? `en ${minus(x.desde)}` : `de ${minus(x.desde)} a ${minus(x.hasta)}`).join(" y ")}.`
+      ? ` Aplicando el criterio de Gaussen (precipitación inferior al doble de la temperatura) resultan ${sec.meses_secos_gaussen} meses secos, ${lista(sec.periodos_secos.map((x) => x.meses === 1 ? `en ${minus(x.desde)}` : x.meses === 2 ? `en ${minus(x.desde)} y ${minus(x.hasta)}` : `de ${minus(x.desde)} a ${minus(x.hasta)}`))}.`
       : " Según el criterio de Gaussen no hay ningún mes seco.";
     p.push(sp);
     const mDef = r.mensual.filter((m) => m.deficit > 5).map((m) => minus(m.mes));
     // meses de déficit como tramos seguidos ("de mayo a octubre"), mismo texto en todos los párrafos
     const tramosDef = (() => {
       const on = r.mensual.map((m) => m.deficit > 5), T = [];
-      for (let i = 0; i < 12; i++) if (on[i] && !on[(i + 11) % 12]) { let j = i; while (on[(j + 1) % 12] && (j + 1) % 12 !== i) j = (j + 1) % 12; T.push(i === j ? `en ${minus(r.mensual[i].mes)}` : `de ${minus(r.mensual[i].mes)} a ${minus(r.mensual[j].mes)}`); }
+      for (let i = 0; i < 12; i++) if (on[i] && !on[(i + 11) % 12]) { let j = i; while (on[(j + 1) % 12] && (j + 1) % 12 !== i) j = (j + 1) % 12; T.push(i === j ? `en ${minus(r.mensual[i].mes)}` : (j - i + 12) % 12 === 1 ? `en ${minus(r.mensual[i].mes)} y ${minus(r.mensual[j].mes)}` : `de ${minus(r.mensual[i].mes)} a ${minus(r.mensual[j].mes)}`); }
       if (!T.length && on.every(Boolean)) T.push("todo el año");
-      return T.join(" y ");
+      return lista(T);
     })();
     const mExc = r.mensual.filter((m) => m.excedente > 5).map((m) => minus(m.mes));
     p.push(`La evapotranspiración potencial estimada por el método de Thornthwaite es de ${fmt(a.ETP, 0)} mm anuales. Con una reserva útil del suelo de ${f.capacidad} mm, el balance hídrico arroja un déficit de ${fmt(a.deficit, 0)} mm${mDef.length ? `, concentrado ${tramosDef}` : ""}` +
