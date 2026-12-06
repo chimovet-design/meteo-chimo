@@ -3,7 +3,7 @@
 (function (root) {
   "use strict";
   const { Calc, Geo, Fuentes, Graficos } = root;
-  const VERSION = "2.2.5";
+  const VERSION = "2.2.6";
   const UMBRAL = { km: 20, dz: 400 }; // estación AEMET aceptable como fuente principal
 
   const mediaArr = (a) => a.reduce((s, v) => s + v, 0) / a.length;
