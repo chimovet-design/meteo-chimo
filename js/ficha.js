@@ -3,7 +3,7 @@
 (function (root) {
   "use strict";
   const { Calc, Geo, Fuentes, Graficos } = root;
-  const VERSION = "2.2.1";
+  const VERSION = "2.2.3";
   const UMBRAL = { km: 20, dz: 400 }; // estación AEMET aceptable como fuente principal
 
   const mediaArr = (a) => a.reduce((s, v) => s + v, 0) / a.length;
@@ -163,8 +163,10 @@
       const d = exA.dias_helada.reduce((a, b) => a + (b || 0), 0);
       r.heladas.dias_helada_ano_aemet = Math.round(d * 10) / 10;
       r.heladas.estacion_heladas = `${tc(el.est.nombre)} (${el.est.alt} m)`;
-      if (r.heladas.dias_helada_ano != null && d > 1.4 * r.heladas.dias_helada_ano + 3)
+      if (r.heladas.dias_helada_ano != null && d > 1.4 * r.heladas.dias_helada_ano + 3) {
+        r.heladas.era5_infravalora = true;
         avisos.push(`La estación de AEMET registra ${fmt(d, 0)} días de helada al año frente a ${fmt(r.heladas.dias_helada_ano, 0)} del reanálisis: ERA5 suaviza las mínimas en hondonadas y fondos de valle, así que para las heladas manda el dato de AEMET.`);
+      }
     }
     // clima en la zona baja y en la zona alta del ámbito
     const gradiente = [["zona_baja", rel.p10_m], ["media", rel.media_m], ["zona_alta", rel.p90_m]].map(([k, z]) => {
@@ -254,8 +256,15 @@
       : " Según el criterio de Gaussen no hay ningún mes seco.";
     p.push(sp);
     const mDef = r.mensual.filter((m) => m.deficit > 5).map((m) => minus(m.mes));
+    // meses de déficit como tramos seguidos ("de mayo a octubre"), mismo texto en todos los párrafos
+    const tramosDef = (() => {
+      const on = r.mensual.map((m) => m.deficit > 5), T = [];
+      for (let i = 0; i < 12; i++) if (on[i] && !on[(i + 11) % 12]) { let j = i; while (on[(j + 1) % 12] && (j + 1) % 12 !== i) j = (j + 1) % 12; T.push(i === j ? `en ${minus(r.mensual[i].mes)}` : `de ${minus(r.mensual[i].mes)} a ${minus(r.mensual[j].mes)}`); }
+      if (!T.length && on.every(Boolean)) T.push("todo el año");
+      return T.join(" y ");
+    })();
     const mExc = r.mensual.filter((m) => m.excedente > 5).map((m) => minus(m.mes));
-    p.push(`La evapotranspiración potencial estimada por el método de Thornthwaite es de ${fmt(a.ETP, 0)} mm anuales. Con una reserva útil del suelo de ${f.capacidad} mm, el balance hídrico arroja un déficit de ${fmt(a.deficit, 0)} mm${mDef.length ? `, repartido entre ${lista(mDef)}` : ""}` +
+    p.push(`La evapotranspiración potencial estimada por el método de Thornthwaite es de ${fmt(a.ETP, 0)} mm anuales. Con una reserva útil del suelo de ${f.capacidad} mm, el balance hídrico arroja un déficit de ${fmt(a.deficit, 0)} mm${mDef.length ? `, concentrado ${tramosDef}` : ""}` +
       (a.excedente > 5 ? `, y un excedente de ${fmt(a.excedente, 0)} mm${mExc.length ? ` en ${lista(mExc)}` : ""}.` : ", sin excedentes en ningún mes.") +
       ` El índice hídrico de Thornthwaite (Im = ${fmt(th.Im)}) corresponde a un clima ${th.tipo} (${th.clave}).`);
     if (rm.termotipo) {
@@ -265,7 +274,9 @@
     }
     const h = r.heladas;
     let hs = "";
-    if (h.dias_helada_ano != null && h.dias_helada_ano >= 0.5) {
+    if (h.era5_infravalora) {
+      hs = "";
+    } else if (h.dias_helada_ano != null && h.dias_helada_ano >= 0.5) {
       hs = `Según la serie diaria ERA5-Land${f.per.normal ? "" : ` de ${f.per.etiqueta}`}, ${h.dias_helada_ano_aemet != null ? "" : `se registran de media ${fmt(h.dias_helada_ano)} días de helada al año; `}la primera helada suele presentarse hacia el ${h.primera_helada_media} y la última hacia el ${h.ultima_helada_media}, lo que deja un periodo libre de heladas de unos ${h.periodo_libre_heladas_dias} días.`;
     } else if (h.dias_helada_ano != null) hs = "Las heladas son excepcionales: la serie diaria ERA5-Land no llega a registrar de media un día de helada al año.";
     const hp = h.meses_helada_probable || [];
@@ -275,7 +286,7 @@
     if (hs) p.push(hs.trim());
     // heladas medidas en estación
     if (h.dias_helada_ano_aemet != null)
-      p.push(`En cuanto al número de heladas, la estación de AEMET ${h.estacion_heladas} registra de media ${fmt(h.dias_helada_ano_aemet)} días al año, dato medido que se toma como referencia porque el reanálisis tiende a suavizar las mínimas${f.rel.media_m < f.el.est.alt ? ", teniendo en cuenta que la estación está algo más alta que la media del ámbito" : ""}.`);
+      p.push(`En cuanto al número de heladas, la estación de AEMET ${h.estacion_heladas} registra de media ${fmt(h.dias_helada_ano_aemet)} días al año, dato medido que se toma como referencia porque el reanálisis tiende a suavizar las mínimas${f.rel.media_m < f.el.est.alt ? ", teniendo en cuenta que la estación está algo más alta que la media del ámbito" : ""}.${h.era5_infravalora ? " Por la misma razón no se incluyen las fechas de primera y última helada del reanálisis, que acortarían en exceso el periodo de heladas." : ""}`);
     // extremos
     const ex = f.complementos.extremos;
     if (ex) {
@@ -307,10 +318,10 @@
     if (f.anom) {
       const an = f.anom.anual;
       const secos = f.anom.mensual.filter((m) => m.dP_pct != null && m.dP_pct <= -40 && m.P_normal >= 10).map((m) => minus(m.mes));
-      p.push(`Comparado con la normal 1991-2020 calculada en el mismo punto con la misma fuente, ${f.per.etiqueta} fue ${Math.abs(an.dT) < 0.15 ? "similar en temperatura" : `${fmt(Math.abs(an.dT))} °C más ${an.dT > 0 ? "cálido" : "frío"}`} y ${Math.abs(an.dP_pct) < 5 ? "parecido en precipitación" : `un ${Math.abs(an.dP_pct)} % más ${an.dP_pct < 0 ? "seco" : "lluvioso"}`} (${an.P_periodo} mm frente a ${an.P_normal} mm)${secos.length ? `, con déficits marcados en ${lista(secos)}` : ""}.`);
+      p.push(`Para comparar con la normal 1991-2020 se ha usado el reanálisis ERA5 en el mismo punto para los dos periodos${f.origen && f.el.fuente === "AEMET" ? ", por lo que las cifras difieren algo de las de la estación" : ""}. Con esa referencia, ${f.per.etiqueta} fue ${Math.abs(an.dT) < 0.15 ? "similar en temperatura" : `${fmt(Math.abs(an.dT))} °C más ${an.dT > 0 ? "cálido" : "frío"}`} y ${Math.abs(an.dP_pct) < 5 ? "parecido en precipitación" : `un ${Math.abs(an.dP_pct)} % más ${an.dP_pct < 0 ? "seco" : "lluvioso"}`} (${an.P_periodo} mm frente a ${an.P_normal} mm)${secos.length ? `, con lluvias muy por debajo de lo normal en ${lista(secos)}` : ""}.`);
     }
     if (sec.meses_secos_gaussen >= 2)
-      p.push(`Desde el punto de vista de la gestión cinegética, el periodo seco estival y el déficit hídrico de ${mDef.length ? lista(mDef.slice(0, 4)) : "los meses de verano"} limitan la disponibilidad de agua y de alimento verde para la fauna, aspecto que se tiene en cuenta al planificar los puntos de agua y las mejoras de hábitat.`);
+      p.push(`Desde el punto de vista de la gestión cinegética, el periodo seco estival y el déficit hídrico ${mDef.length ? tramosDef : "de los meses de verano"} limitan la disponibilidad de agua y de alimento verde para la fauna, aspecto que se tiene en cuenta al planificar los puntos de agua y las mejoras de hábitat.`);
     if (!f.per.normal && f.per.anos < 10)
       p.push(`Conviene tener en cuenta que ${/^\d{4}$/.test(f.per.etiqueta) ? "un solo año" : "un periodo tan corto"} no basta para definir el clima, que se caracteriza con series de al menos treinta años; estos valores describen las condiciones de ${f.per.etiqueta} y pueden compararse con la normal 1991-2020 para valorar si fue un periodo más cálido, más frío, más seco o más lluvioso de lo habitual.`);
     return { titulo: f.per.normal ? "Clima" : `Condiciones meteorológicas ${f.per.etiqueta}`, parrafos: p };

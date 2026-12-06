@@ -333,7 +333,7 @@
       t_max_abs: { valor: r1(tmax.v), fecha: tmax.f, texto: fechaTxt(tmax.f) },
       t_min_abs: { valor: r1(tmin.v), fecha: tmin.f, texto: fechaTxt(tmin.f) },
       p_max_24h: { valor: r1(pmax.v), fecha: pmax.f, texto: fechaTxt(pmax.f) },
-      racha_seca_max: { dias: rachaMax.n, desde: rachaMax.ini, hasta: rachaMax.fin, texto: rachaMax.ini ? `del ${fechaTxt(rachaMax.ini)} al ${fechaTxt(rachaMax.fin)}` : null },
+      racha_seca_max: { dias: rachaMax.n, desde: rachaMax.ini, hasta: rachaMax.fin, texto: rachaMax.ini ? (rachaMax.ini.slice(0, 4) === rachaMax.fin.slice(0, 4) ? `del ${fechaTxt(rachaMax.ini).replace(/ de \d{4}$/, "")} al ${fechaTxt(rachaMax.fin)}` : `del ${fechaTxt(rachaMax.ini)} al ${fechaTxt(rachaMax.fin)}`) : null },
       racha_seca_media_anual: r1(mean(Object.values(rachasAno))),
       mensual: { dias_helada: r("hel"), dias_30: r("c30"), dias_35: r("c35"), noches_tropicales: r("tro"), dias_lluvia_1mm: r("llu"), dias_nieve: d.nieve ? r("nie") : null },
       anual: { dias_helada: tot("hel"), dias_30: tot("c30"), dias_35: tot("c35"), noches_tropicales: tot("tro"), dias_lluvia_1mm: tot("llu"), dias_nieve: d.nieve ? tot("nie") : null },
