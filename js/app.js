@@ -180,7 +180,7 @@
     const h = r.heladas;
     $("#ficha").innerHTML = `
       <div class="cab"><div><h2>${titulo}</h2><p>${sub}</p></div>
-        <div class="acciones"><button class="btn pri" type="button" id="bJSON">Descargar JSON para el Generador PTOC</button><button class="btn" type="button" id="bTexto">Copiar texto</button><button class="btn" type="button" id="bEnlace">Copiar enlace</button></div></div>
+        <div class="acciones"><button class="btn pri" type="button" id="bJSON">Descargar JSON para el Generador PTOC</button><button class="btn" type="button" id="bTexto">Copiar texto</button><button class="btn" type="button" id="bEnlace">Copiar enlace</button><button class="btn" type="button" id="bPDF">Descargar PDF</button></div></div>
       <div class="kpi">
         <div><span>Temperatura media</span><b>${fmt(a.T)} °C</b></div>
         <div><span>Precipitación anual</span><b>${fmt(a.P, 0)} mm</b></div>
@@ -320,6 +320,12 @@ Qué hacer al importarlo:
         try { const j = await Ficha.json(actual); j.instrucciones_generador_ptoc = INSTR; descargar(`${nombreBase(actual)}.json`, JSON.stringify(j, null, 1), "application/json"); toast("JSON descargado. Súbelo al Generador PTOC."); }
         catch (e) { toast("No se ha podido crear el JSON: " + e.message, true); }
         b.disabled = false; break;
+      }
+      case "bPDF": {
+        const txt = b.textContent; b.disabled = true; b.textContent = "Preparando PDF…";
+        try { await PdfMeteo.informe(actual, Ficha.VERSION); toast("PDF descargado."); }
+        catch (e) { console.error(e); toast("No se ha podido crear el PDF: " + e.message, true); }
+        b.disabled = false; b.textContent = txt; break;
       }
       case "bTexto": case "bTexto2": copiar(actual.texto.parrafos.join("\n\n"), "Texto copiado."); break;
       case "bEnlace": copiar(location.href, "Enlace copiado. Puedes guardarlo en marcadores."); break;
